@@ -10,7 +10,7 @@ import type {
 
 import type { CoreClient } from '#lib/core/client.svelte.js';
 
-import { MessageSearch } from './message-search.svelte.js';
+import { MessageSearch, uniqueHits } from './message-search.svelte.js';
 
 const directory: SearchDirectory = { rooms: [], people: [] };
 
@@ -496,4 +496,136 @@ test('a Japanese query is sent with the words the platform cut it into', async (
     1,
     expect.objectContaining({ query: '日本語勉強', words: ['日本語', '勉強'] })
   );
+});
+
+test('plain text and quoted phrases skip the directory while sender filters resolve it', () => {
+  const { core } = coreReturning(vi.fn());
+  const lookup = vi.fn(() => directory);
+  const search = new MessageSearch(core, lookup);
+  search.query = 'hello "你好 世界" -noise';
+  expect(search.resolved.filter.phrases).toEqual(['你好 世界']);
+  expect(search.resolved.filter.exclude).toEqual(['noise']);
+  expect(lookup).not.toHaveBeenCalled();
+  search.query = 'from:alice hello';
+  expect(search.unresolved).toHaveLength(1);
+  expect(lookup).toHaveBeenCalledOnce();
+  search.dispose();
+});
+
+test('overlapping pages preserve first occurrence, chronological order and identity', () => {
+  const page = Array.from({ length: 2000 }, (_, i) => hit('$' + String(i)));
+  const overlap = page.slice(995, 1005).map((event) => ({ ...event, body: 'duplicate' }));
+  const results = uniqueHits([...page.slice(0, 1005), ...overlap, ...page.slice(1005)]);
+  expect(results).toHaveLength(page.length);
+  expect(results.every((event, index) => event === page[index])).toBe(true);
+});
+
+const groupDirectory: SearchDirectory = {
+  rooms: [
+    {
+      room_id: '!group:test',
+      name: 'Group',
+      canonical_alias: null,
+      joined: true,
+      is_space: false,
+      is_tombstoned: false,
+      is_direct: false,
+      direct_targets: [],
+      space_children: [],
+    },
+  ],
+  people: [],
+};
+
+test.each(['recent', 'rank'] as const)(
+  'a successful empty homeserver response uses the same room and %s order locally across pages',
+  async (order) => {
+    const entries = Array.from({ length: 34 }, (_, i) => ({
+      ...hit('$' + String(i)),
+      room_id: '!group:test',
+      origin_server_ts: 100 - i,
+    }));
+    const messages = vi.fn<Rpc['search']['messages']>(async ({ filter, offset, limit, order }) => {
+      if (order === 'oldest') return page(entries.toReversed().slice(offset, offset + limit));
+      return page(filter?.state_events === false ? entries.slice(offset, offset + limit) : []);
+    });
+    const { core } = coreReturning(messages);
+    const search = new MessageSearch(core, () => groupDirectory);
+    search.query = 'in:!group:test 火锅';
+    search.setOrder('oldest');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(search.hits[0].event_id).toBe('$33');
+    search.setOrder(order);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(search.hits).toEqual(entries.slice(0, 30));
+    await search.loadMore();
+    expect(search.hits).toEqual(entries);
+    expect(messages).toHaveBeenCalledTimes(4);
+    for (const [p] of messages.mock.calls.slice(2)) {
+      expect(p).toMatchObject({
+        order,
+        query: '火锅',
+        filter: { rooms: ['!group:test'], state_events: false },
+        words: ['火锅'],
+      });
+    }
+    search.query = 'in:!group:test weekly';
+    search.schedule();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(messages.mock.calls[4][0].filter?.state_events).toBeNull();
+    search.dispose();
+  }
+);
+
+test('a nonempty server result and its end of pagination never switch sources', async () => {
+  const messages = vi
+    .fn<Rpc['search']['messages']>()
+    .mockResolvedValueOnce(page(Array.from({ length: 30 }, (_, i) => hit(String(i)))))
+    .mockResolvedValueOnce(page([]));
+  const { core } = coreReturning(messages);
+  const search = new MessageSearch(core, () => groupDirectory);
+  search.query = 'in:!group:test foo';
+  search.schedule();
+  await vi.advanceTimersByTimeAsync(500);
+  await search.loadMore();
+  expect(messages).toHaveBeenCalledTimes(2);
+  expect(search.hits).toHaveLength(30);
+  expect(search.exhausted).toBe(true);
+  search.dispose();
+});
+
+test('local-only single room searches never repeat an empty page', async () => {
+  const messages = vi.fn<Rpc['search']['messages']>().mockResolvedValue(page([]));
+  const { core } = coreReturning(messages);
+  const search = new MessageSearch(
+    core,
+    () => groupDirectory,
+    () => false
+  );
+  search.query = 'in:!group:test 火锅';
+  search.schedule();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(messages).toHaveBeenCalledTimes(1);
+  search.dispose();
+});
+
+test('an older local retry cannot replace a new search or its paging state', async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof page>>();
+  const messages = vi
+    .fn<Rpc['search']['messages']>()
+    .mockResolvedValueOnce(page([]))
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(page([hit('$new')]));
+  const { core } = coreReturning(messages);
+  const search = new MessageSearch(core, () => groupDirectory);
+  search.query = 'in:!group:test 火锅';
+  search.schedule();
+  await vi.advanceTimersByTimeAsync(500);
+  search.query = 'in:!group:test weekly';
+  search.schedule();
+  await vi.advanceTimersByTimeAsync(500);
+  pending.resolve(page([hit('$stale')]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(search.hits.map((hit) => hit.event_id)).toEqual(['$new']);
+  search.dispose();
 });

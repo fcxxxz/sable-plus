@@ -261,15 +261,12 @@
   }
 
   function powerLabel(level: number): string {
-    if (level >= 100) return i18n.t('timeline.powerLevelAdmin');
-    if (level >= 50) return i18n.t('timeline.powerLevelModerator');
-    if (level < 0) return i18n.t('timeline.powerLevelMuted');
-    return i18n.t('timeline.powerLevelMember');
+    return powerTag(level, i18n.t, powerTags, room?.bridge?.network).name;
   }
 
   function powerOptions(member: MemberView): { value: string; label: string }[] {
     const labels: Record<string, string> = Object.fromEntries(
-      powerChoices.map((choice) => [String(choice.level), i18n.t(choice.label)])
+      powerChoices.map((choice) => [String(choice.level), powerLabel(choice.level)])
     );
     for (const [level, tag] of Object.entries(powerTags)) labels[String(Number(level))] = tag.name;
     const known = Object.entries(labels)
@@ -278,7 +275,7 @@
       .map(([value, label]) => ({ value, label }));
     const current = String(member.power_level);
     if (known.some((option) => option.value === current)) return known;
-    return [{ value: current, label: current }, ...known];
+    return [{ value: current, label: powerLabel(member.power_level) }, ...known];
   }
 
   function setPower(member: MemberView, level: number, confirmed = false): void {
@@ -405,7 +402,7 @@
     </p>
   {:else}
     {#each groups as group (group.key)}
-      {@const tag = powerTag(group.level ?? 0, i18n.t, powerTags)}
+      {@const tag = powerTag(group.level ?? 0, i18n.t, powerTags, room?.bridge?.network)}
       {#snippet tagIcon()}
         <RoleTagIcon icon={tag.icon ?? ''} />
       {/snippet}

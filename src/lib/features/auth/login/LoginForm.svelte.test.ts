@@ -183,3 +183,15 @@ test('the password toggle changes its name instead of exposing a pressed state',
   await user.click(show);
   expect(screen.getByRole('button', { name: 'Hide password' })).not.toHaveAttribute('aria-pressed');
 });
+
+test('a delegated homeserver typed manually survives a full MXID', async () => {
+  const validate = vi.fn(() => Promise.resolve(flows));
+  setup(validate);
+  const user = userEvent.setup();
+  const url = 'https://node.example.org:8448/proxy';
+  await user.clear(homeserver());
+  await user.type(homeserver(), url);
+  await user.tab();
+  await enterUsername('@alice:example.org');
+  expect(homeserver()).toHaveValue(url);
+});

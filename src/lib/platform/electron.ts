@@ -20,6 +20,7 @@ export interface ElectronSettings {
   inputMode: InputMode;
   launchAtLogin: boolean;
   startMinimized: boolean;
+  windowHotkey: boolean;
 }
 
 export interface ScreenShareCandidate {
@@ -67,6 +68,7 @@ export interface ElectronBridge {
   pickThemeFiles(): Promise<ThemeFileSnapshot[]>;
   readThemeFile(path: string, since: number | null): Promise<ThemeFileSnapshot | null>;
   saveFile(request: SaveFileRequest): Promise<{ path: string } | null>;
+  openImage?(bytes: Uint8Array<ArrayBuffer>): Promise<void>;
   shareFile(request: PickedFile): Promise<void>;
   openAppLink(url: string): Promise<void>;
   checkForUpdate(): Promise<{ version: string; notes: string | undefined } | null>;

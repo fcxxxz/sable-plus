@@ -235,8 +235,11 @@
   }
   let homeserver = $derived(serverNameOf(userId));
   let elevated = $derived(roomMember !== null && roomMember.power_level >= 50);
+  let bridgeNetwork = $derived(roomList.byId?.(roomId)?.bridge?.network);
   let roleTag = $derived(
-    roomMember && powerTags !== null ? powerTag(roomMember.power_level, i18n.t, powerTags) : null
+    roomMember && powerTags !== null
+      ? powerTag(roomMember.power_level, i18n.t, powerTags, bridgeNetwork)
+      : null
   );
   let outranks = $derived(!isSelf && ownPowerLevel > (roomMember?.power_level ?? 0));
   let canKick = $derived(
@@ -355,7 +358,7 @@
     const target = roomId;
     const user = userId;
     const name = displayName;
-    const role = powerTag(level, i18n.t, powerTags ?? {}).name;
+    const role = powerTag(level, i18n.t, powerTags ?? {}, bridgeNetwork).name;
     void profileActions.setPowerLevel(target, user, level).then(
       () => {
         onPowerLevelChange?.(target, user, level);
@@ -499,6 +502,7 @@
       {/if}
       {#if canSetPower}
         <MentionProfilePowerMenu
+          {bridgeNetwork}
           {ownPowerLevel}
           currentLevel={roomMember?.power_level ?? 0}
           {powerTags}
@@ -642,6 +646,7 @@
 
 {#if pmp}
   <PersonaCard
+    {bridgeNetwork}
     profile={pmp}
     accountId={userId}
     accountName={realName}

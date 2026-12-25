@@ -1,7 +1,9 @@
 /**
- * Grammar wasm loads from arborium's CDN on first use; unknown or unreachable languages fall back to plain text.
+ * Common languages run offline. Other grammars keep the existing Arborium fallback.
  */
 // Bundled: base carries the light/dark switch and themes are ~2 KB.
+import './offline-code.css';
+import { offlineCode } from './offline-code.js';
 import '@arborium/arborium/themes/base.css';
 import '@arborium/arborium/themes/github-light.css';
 import '@arborium/arborium/themes/dracula.css';
@@ -26,6 +28,10 @@ async function loadArborium(): Promise<ArboriumModule | null> {
 
 /** `null` means the caller keeps the plain text it already has. */
 export async function highlightCode(code: string, language: string | null): Promise<string | null> {
+  if (language !== null) {
+    const offline = offlineCode(code, language.trim());
+    if (offline) return offline.catch(() => null);
+  }
   const arborium = await loadArborium();
   if (!arborium) return null;
 

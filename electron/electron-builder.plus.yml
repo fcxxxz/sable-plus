@@ -1,0 +1,16 @@
+extends: file:./electron-builder.yml
+appId: local.sable.plus
+productName: Sable Plus
+electronVersion: 45.6.1
+extraMetadata:
+  name: sable-plus
+  desktopName: local.sable.plus.desktop
+  version: 26.12.3
+  productName: Sable Plus
+  description: Independent desktop fork of Sable 26.12.3
+  autoUpdate: false
+protocols:
+  - name: Sable Plus
+    schemes:
+      - local.sable.plus
+publish: null

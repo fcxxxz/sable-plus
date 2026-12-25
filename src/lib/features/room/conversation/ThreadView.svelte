@@ -7,7 +7,7 @@
   import BackIcon from 'phosphor-svelte/lib/CaretLeftIcon';
 
   import { page } from '$app/state';
-  import { readText, writeText } from '#lib/platform/local-json.js';
+  import { roomPanelSize } from '../room-panel-size.svelte.js';
   import { useCoreClient } from '#lib/core/context.js';
   import { personaSpaces } from '#lib/features/composer/persona-spaces.js';
   import { i18n } from '#lib/i18n.js';
@@ -32,7 +32,6 @@
   import ThreadSidebarActions from './ThreadSidebarActions.svelte';
   import type { TimelineCallbacks } from '../timeline/timeline-row.svelte.js';
   import {
-    clampThreadPanelWidth,
     MIN_THREAD_PANEL_WIDTH,
     MAX_THREAD_PANEL_WIDTH,
     THREAD_PANEL_WIDTH_STEP,
@@ -87,9 +86,13 @@
   let composer = $state<ConversationComposer>();
   let timelineList = $state<TimelineList>();
   let panel = $state<HTMLElement>();
-  const widthStorageKey = 'sable-thread-panel-width';
-  const storedWidth = Number.parseFloat(readText(widthStorageKey) ?? '');
-  let width = $state(Number.isFinite(storedWidth) ? clampThreadPanelWidth(storedWidth) : 27.5);
+  const size = roomPanelSize(
+    'sable-thread-panel-width',
+    'rem',
+    27.5,
+    MIN_THREAD_PANEL_WIDTH,
+    MAX_THREAD_PANEL_WIDTH
+  );
   const swipe = new SwipeBack({
     width: () => panel?.clientWidth ?? 0,
     onDismiss: () => onClose(),
@@ -267,7 +270,7 @@
   in:panelIn|global={{ cover: !sidePanel, stage }}
   out:panelOut|global={{ cover: !sidePanel, stage }}
   class={['thread-view', { 'side-panel': sidePanel, swiping: swipe.swiping }]}
-  style:width={sidePanel ? `${width}rem` : undefined}
+  style:width={sidePanel ? `${size.width}rem` : undefined}
   style:transform={swipe.transform}
   aria-label={i18n.t('timeline.thread')}
   tabindex="-1"
@@ -309,10 +312,12 @@
 
   {#if sidePanel}
     <ResizeHandle
-      value={width}
-      min={MIN_THREAD_PANEL_WIDTH}
-      max={MAX_THREAD_PANEL_WIDTH}
-      step={THREAD_PANEL_WIDTH_STEP}
+      value={size.width}
+      min={size.min}
+      max={size.max}
+      step={1}
+      shiftStep={THREAD_PANEL_WIDTH_STEP}
+      homeEnd
       label={i18n.t('timeline.resizeThread')}
       grow="left"
       fromPixels={(pixels) =>
@@ -320,8 +325,8 @@
           pixels,
           Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
         )}
-      onResize={(next) => (width = clampThreadPanelWidth(next))}
-      onCommit={() => writeText(widthStorageKey, String(width))}
+      onResize={size.resize}
+      onCommit={size.commit}
     />
   {/if}
 

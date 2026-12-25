@@ -44,6 +44,7 @@ function mountHeader(props: {
   isVoice: boolean;
   callParticipants: readonly string[];
   onToggleChat?: (() => void) | null;
+  onSettings?: () => void;
   chatOpen?: boolean;
   searchOpen?: boolean;
   membersOpen?: boolean;
@@ -75,6 +76,13 @@ test('the members button marks new join requests', () => {
 
   const button = screen.getByRole('button', { name: 'Members, new join requests' });
   expect(button.querySelector('.request-dot')).toBeInTheDocument();
+});
+
+test('room settings are reachable directly from the room toolbar', async () => {
+  const onSettings = vi.fn();
+  mountHeader({ isVoice: false, callParticipants: [], onSettings });
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Room settings' }));
+  expect(onSettings).toHaveBeenCalledOnce();
 });
 
 test('a voice room with nobody in it is marked as a voice room', () => {

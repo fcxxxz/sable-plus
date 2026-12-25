@@ -44,6 +44,7 @@
   import { settingsLinkLabel } from '../settings/settings-link-label';
   import { parseSettingsLink } from '../settings/settings-link';
   import { replyPreviewBody } from './reply-preview';
+  import { mediaViewerState } from '#lib/ui/media/media-viewer-state.svelte.js';
   import { FormattedBodyImages } from './formatted-body-images';
   import CodeBlockHeader from './CodeBlockHeader.svelte';
   import EmoteCard from './EmoteCard.svelte';
@@ -126,6 +127,14 @@
           content.replaceWith(wrapper);
           wrapper.append(visual);
           visual.append(content);
+          if (!anchor && image.dataset.sableSrc) {
+            visual.role = 'button';
+            visual.tabIndex = 0;
+            visual.setAttribute(
+              'aria-label',
+              i18n.t('timeline.openFileNamed', { name: image.alt || i18n.t('nav.previewImage') })
+            );
+          }
           let hidden = $state(false);
           const setHidden = (value: boolean) => {
             hidden = value;
@@ -575,6 +584,18 @@
     if (abbr && abbr === definitionAnchor) definitionAnchor = null;
   }
 
+  function openInlineImage(target: Element): boolean {
+    const visual = target.closest<HTMLElement>('.inline-image-visual[role="button"]');
+    if (!visual || visual.inert || visual.closest('.spoilered, a')) return false;
+    const image = visual.querySelector<HTMLImageElement>(
+      'img[data-media-handled]:not([data-mx-emoticon])'
+    );
+    const source = image?.dataset.sableSrc;
+    if (!image || image.hidden || !source?.startsWith('mxc://')) return false;
+    mediaViewerState.openStandalone(source, image.alt || i18n.t('nav.previewImage'));
+    return true;
+  }
+
   function handleClick(event: MouseEvent): void {
     const target = event.target;
     if (!(target instanceof Element)) return;
@@ -596,6 +617,11 @@
       return;
     }
 
+    if (isPlainClick(event) && openInlineImage(target)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const anchor = target.closest<HTMLAnchorElement>('a');
     if (!anchor || !isPlainClick(event)) return;
     if (anchor.href.toLowerCase().startsWith('matrix:')) event.preventDefault();
@@ -620,8 +646,16 @@
     // eslint-disable-next-line no-restricted-syntax -- not a text input
     if (event.key !== 'Enter' && event.key !== ' ') return;
     const target = event.target;
-    if (!(target instanceof Element) || !target.matches('[data-mx-spoiler]')) return;
-    if (reveal(target)) event.preventDefault();
+    if (!(target instanceof Element)) return;
+    if (
+      target.matches('[data-mx-spoiler]') ||
+      target.matches('.inline-image-visual[role="button"]')
+    ) {
+      if (reveal(target) || (!event.repeat && openInlineImage(target))) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }
   }
 </script>
 
@@ -971,6 +1005,13 @@
     display: block;
   }
 
+  .formatted-body :global(.inline-image-visual[role='button']) {
+    cursor: zoom-in;
+  }
+  .formatted-body :global(.inline-image-visual[role='button']:focus-visible) {
+    outline: 2px solid var(--primary-main);
+    outline-offset: -2px;
+  }
   .formatted-body :global(.inline-image.spoilered .inline-image-visual) {
     filter: blur(2.75rem);
     pointer-events: none;

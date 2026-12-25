@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CopyIcon from 'phosphor-svelte/lib/CopyIcon';
   import type { MemberView } from '#src/generated/protocol';
 
   import { useCoreClient } from '#lib/core/context.js';
@@ -6,9 +7,12 @@
   import { usePresenceStore } from '#lib/rooms/presence.svelte.js';
   import { preferences } from '#lib/settings/preferences.svelte.js';
   import { whenVisible } from '#lib/ui/when-visible.js';
+  import IconButton from '#lib/ui/primitives/IconButton.svelte';
   import { roleColorOnDark, roleColorOnLight } from '#lib/ui/primitives/readable-color.js';
 
   import MemberIdentityRow from './MemberIdentityRow.svelte';
+  import { MemberProfileActions } from './member-profile-actions.js';
+  import { VisibleMemberPresence } from './visible-member-presence.js';
   import RoleTagIcon from './RoleTagIcon.svelte';
   import './sender-identity.css';
   import {
@@ -27,11 +31,13 @@
   import type { PowerLevelTagMap } from '../settings/power-level-tags';
 
   interface Props {
+    bridgeNetwork?: string;
     roomId?: string;
     members: readonly MemberView[];
     loading: boolean;
     search: string;
     filter: MembershipFilter;
+    showMatrixId?: boolean;
     powerTags?: PowerLevelTagMap | null;
     alwaysListedFrom?: number | null;
     loadMembership?: ((membership: MemberView['membership']) => Promise<MemberView[]>) | null;
@@ -42,10 +48,12 @@
 
   let {
     roomId,
+    bridgeNetwork,
     members,
     loading,
     search,
     filter,
+    showMatrixId = true,
     powerTags = {},
     alwaysListedFrom = null,
     loadMembership = null,
@@ -54,12 +62,20 @@
     resultCount = $bindable(null),
   }: Props = $props();
   const core = useCoreClient();
+  const listId = $props.id();
+  const profileActions = new MemberProfileActions(core);
   const presenceStore = usePresenceStore();
+  const presenceRequests = $derived.by(() => {
+    // Updating members, their roles, or their presence must not issue another batch.
+    void roomId;
+    void search;
+    return new VisibleMemberPresence(presenceStore);
+  });
 
-  function connected(userId: string): boolean {
+  function listedByRole(userId: string): boolean {
     if (!preferences.groupMembersByPresence) return true;
-    const entry = presenceStore.peek(userId);
-    return entry !== null && entry.presence !== 'offline';
+    // An absent event says nothing about availability. Keep the role heading in that case.
+    return presenceStore.peek(userId)?.presence !== 'offline';
   }
 
   let fetched = $state.raw<MemberView[]>([]);
@@ -78,10 +94,14 @@
   let searched = $derived.by(() => {
     const query = search.trim().toLocaleLowerCase();
     if (!query) return matching;
-    return matching.filter((member) => memberName(member).toLocaleLowerCase().includes(query));
+    return matching.filter(
+      (member) =>
+        memberName(member).toLocaleLowerCase().includes(query) ||
+        member.user_id.toLocaleLowerCase().includes(query)
+    );
   });
   let groups = $derived(
-    groupMembers(searched, sort, connected, alwaysListedFrom ?? DEFAULT_ALWAYS_LISTED_FROM)
+    groupMembers(searched, sort, listedByRole, alwaysListedFrom ?? DEFAULT_ALWAYS_LISTED_FROM)
   );
   let busy = $derived(powerTags === null || (filter === 'join' ? loading : fetching));
   let previewKey = $derived(
@@ -89,6 +109,7 @@
       sort,
       preferences.groupMembersByPresence,
       currentLocale(),
+      bridgeNetwork,
       preferences.developerTools && preferences.showTranslationStrings,
     ])
   );
@@ -107,7 +128,7 @@
   function groupTag(level: number | null) {
     return level === null
       ? { name: i18n.t('timeline.memberGroupOffline'), color: null, icon: null }
-      : powerTag(level, i18n.t, powerTags ?? {});
+      : powerTag(level, i18n.t, powerTags ?? {}, bridgeNetwork);
   }
 
   $effect(() => {
@@ -155,7 +176,7 @@
 {#if busy && !preview}
   <p class="status">{i18n.t('timeline.loadingMembers')}</p>
 {:else if shown.length > 0}
-  <div class="member-groups" aria-busy={busy}>
+  <div class="member-groups" aria-busy={busy} {@attach (node) => presenceRequests.listen(node)}>
     {#each shown as group (group.key)}
       {@const tag = group.tag}
       <h3
@@ -167,15 +188,37 @@
       </h3>
       <ul>
         {#each group.members as member (member.user_id)}
-          <li>
+          {@const accountId = `${listId}-${member.user_id}`}
+          {@const rowTag =
+            group.level === null
+              ? powerTags && powerTag(member.power_level, i18n.t, powerTags, bridgeNetwork)
+              : tag}
+          <li
+            {@attach (node) => {
+              if (member.membership !== 'join' || presenceStore.peek(member.user_id)) return;
+              return presenceRequests.observe(node, member.user_id);
+            }}
+          >
             <MemberIdentityRow
               class="member"
               userId={member.user_id}
               members={rowMembers}
-              powerTag={tag}
+              powerTag={rowTag}
+              showRole={member.power_level !== 0 || !!powerTags?.[0]}
               onProfile={onMemberProfile}
+              {showMatrixId}
               showStatus
             />
+            <span id={accountId} hidden>{member.user_id}</span>
+            <IconButton
+              size="small"
+              variant="ghost"
+              label={`${i18n.t('common.copy')} ${i18n.t('settings.matrixId')}`}
+              aria-describedby={accountId}
+              onclick={() => void profileActions.copy(member.user_id)}
+            >
+              <CopyIcon />
+            </IconButton>
           </li>
         {/each}
       </ul>
@@ -212,12 +255,16 @@
   }
 
   .group-label {
+    background: var(--bg-container);
     color: var(--surface-var-on-container);
     font-size: var(--font-size-small);
     font-weight: var(--font-weight-500);
     line-height: var(--line-height-small);
     margin: 0;
     padding: var(--space-200) var(--space-200) var(--space-100);
+    position: sticky;
+    top: 0;
+    z-index: 1;
   }
 
   .group-label.tinted {
@@ -234,13 +281,33 @@
     padding: 0;
   }
 
+  li {
+    align-items: center;
+    border-radius: var(--radius);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-inline-end: var(--space-100);
+  }
+
+  li:is(:hover, :focus-within) {
+    background: var(--surface-container);
+  }
+
+  li :global(.icon-button) {
+    color: var(--surface-var-on-container);
+  }
+
+  li :global(.icon-button:is(:hover, :focus-visible)) {
+    color: var(--primary-main);
+  }
+
   .load-sentinel {
     height: 1px;
   }
 
-  :global(.member-identity-row.member) {
+  li :global(.member-identity-row.member) {
     min-height: 3rem;
-    padding: 0 var(--space-200);
+    padding: var(--space-150) var(--space-200);
   }
 
   :global(.member-identity-row.member .avatar-small) {

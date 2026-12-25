@@ -20,6 +20,11 @@
   let { panels, roomId, desktop, memberLoader, roomSession, canManage }: Props = $props();
   const core = useCoreClient();
 
+  let activeId = $derived.by((): string | null => {
+    void roomId;
+    void panels.widgetsOpen;
+    return null;
+  });
   let ownMember = $derived(
     memberLoader.members.find((member) => member.user_id === core.session?.user_id) ?? null
   );
@@ -49,6 +54,7 @@
 
 {#snippet panel(modal: boolean)}
   <WidgetsPanel
+    bind:activeId
     {roomId}
     widgets={roomSession.widgets}
     userId={core.session?.user_id ?? ''}
@@ -73,7 +79,14 @@
       if (!open) closeWidgets();
     }}
     variant="drawer"
+    contentClass="widget-drawer"
   >
     {@render panel(true)}
   </DialogFrame>
 {/if}
+
+<style>
+  :global(.dialog-content-drawer.widget-drawer) {
+    width: min(26rem, 92vw);
+  }
+</style>

@@ -27,3 +27,22 @@ test('desktop CSP permits the highlighter host and grammar modules', () => {
   expect(sources).not.toContain('https:');
   expect(sources).not.toContain('https://cdn.jsdelivr.net');
 });
+
+test('local grammars highlight aliases and keep untrusted markup inert', async () => {
+  const { offlineCode } = await import('./offline-code.js');
+  const samples = [
+    ['rs', 'fn main() {}'],
+    ['Py', 'def foo(): pass'],
+    ['ts', 'const x: number = 2;'],
+    ['sh', 'echo "hi"'],
+    ['html', '<p>Hello</p>'],
+    ['sql', 'SELECT 1'],
+  ];
+  for (const [language, source] of samples)
+    expect(await offlineCode(source, language)).toContain('hljs-');
+  const rendered = await offlineCode('const x = "<img src=x onerror=alert(1)>";', 'js');
+  expect(rendered).not.toContain('<img');
+  expect(rendered).toContain('&lt;img');
+  expect(offlineCode('some text', '__proto__')).toBeUndefined();
+  expect(await offlineCode('x'.repeat(100001), 'js')).toBeNull();
+});

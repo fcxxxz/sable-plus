@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { ThreadRoots } from '#lib/rooms/thread-roots.svelte.js';
-  import type { RoomListItemView } from '#src/generated/protocol';
   import type { MatrixLink } from '#lib/rooms/matrix-link.js';
   import type { RoomMemberLoader } from '#lib/rooms/room-members.svelte.js';
   import RoomAttachmentsPanel from './RoomAttachmentsPanel.svelte';
@@ -14,14 +13,15 @@
   import { scopedSearchQuery } from './room-navigation.js';
 
   interface Props {
+    bridgeNetwork?: string;
     panels: RoomPanels;
-    room: RoomListItemView | undefined;
     roomId: string;
     desktop: boolean;
     threads: ThreadRoots;
     memberLoader: RoomMemberLoader;
     roomSession: RoomSession;
     canManageWidgets: boolean;
+    onInvite?: () => void;
     onOpenThread: (rootEventId: string) => void;
     onJump: (eventId: string) => void;
     onMatrixLink: (link: MatrixLink, anchor: HTMLAnchorElement) => void;
@@ -30,13 +30,14 @@
 
   let {
     panels,
-    room,
+    bridgeNetwork,
     roomId,
     desktop,
     threads,
     memberLoader,
     roomSession,
     canManageWidgets,
+    onInvite,
     onOpenThread,
     onJump,
     onMatrixLink,
@@ -58,7 +59,7 @@
 {#if panels.searchOpen}
   {#key roomId}
     <RoomSearchPanel
-      query={scopedSearchQuery('in', room, roomId)}
+      query={scopedSearchQuery('in', undefined, roomId)}
       modal={!desktop}
       onClose={() => (panels.searchOpen = false)}
     />
@@ -88,7 +89,16 @@
   />
 {/if}
 
-<RoomMembersPanel {panels} {roomId} {desktop} {memberLoader} {roomSession} {onMemberProfile} />
+<RoomMembersPanel
+  {bridgeNetwork}
+  {panels}
+  {roomId}
+  {desktop}
+  {memberLoader}
+  {roomSession}
+  {onInvite}
+  {onMemberProfile}
+/>
 
 <RoomWidgetsPanel
   {panels}

@@ -162,6 +162,22 @@
   let emoteColors = $derived(
     item.forwarded ? senderDisplayColors(sender.emoteSender ?? '', null) : row.senderColors
   );
+  let missingBridgeHistory = $derived.by(() => {
+    const { content, sender: user } = item;
+    if (
+      content.kind !== 'message' ||
+      !user?.startsWith('@pylon_') ||
+      content.body.trim() !== '[Chat History]'
+    )
+      return false;
+    // The Rust model wraps plain text in span[data-plain-body]. Never mask actual links or rich content.
+    return [
+      '',
+      '[Chat History]',
+      '<p>[Chat History]</p>',
+      '<span data-plain-body>[Chat History]</span>',
+    ].includes(content.html?.trim() ?? '');
+  });
   let senderRoleIcon = $derived(row.senderRole?.icon ?? null);
 
   let threadSummary = $derived(item.thread_summary);
@@ -514,6 +530,12 @@
           </div>
         {:else if item.content.kind === 'message' && editor}
           {@render editor()}
+        {:else if missingBridgeHistory}
+          <div class="missing-history">
+            <strong>{i18n.t('timeline.bridgeHistoryTitle')}</strong>
+            <span>{i18n.t('timeline.bridgeHistoryMissing')}</span>
+            {@render inlineReceiptSlot()}
+          </div>
         {:else if item.content.kind === 'message'}
           <div
             class={[
@@ -662,6 +684,17 @@
 {/if}
 
 <style>
+  .missing-history {
+    display: grid;
+    gap: var(--space-100);
+    border-inline-start: 2px solid var(--surface-container-line);
+    padding-inline-start: var(--space-200);
+  }
+  .missing-history span {
+    color: var(--surface-var-on-container);
+    font-size: var(--font-size-small);
+  }
+
   .placeholder-message {
     pointer-events: none;
   }

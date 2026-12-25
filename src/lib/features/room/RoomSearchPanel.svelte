@@ -1,4 +1,6 @@
 <script lang="ts">
+  import type { SearchOrder } from '#src/generated/protocol';
+  import { afterOverlayPops } from '#lib/platform/overlay-back.svelte.js';
   import { i18n } from '#lib/i18n.js';
 
   import SearchView from '../search/SearchView.svelte';
@@ -11,6 +13,12 @@
   }
 
   let { query, modal = false, onClose }: Props = $props();
+  // The drawer and split layout mount different SearchView instances.
+  let saved: { query: string; order: SearchOrder } | undefined;
+  async function closeBeforeJump() {
+    onClose();
+    await afterOverlayPops();
+  }
 </script>
 
 <RoomSidePanel
@@ -21,5 +29,13 @@
   {modal}
   {onClose}
 >
-  <SearchView panel initialQuery={query} />
+  <SearchView
+    panel
+    initialQuery={query}
+    resume={() => saved}
+    onChange={(next) => {
+      saved = next;
+    }}
+    beforeJump={modal ? closeBeforeJump : undefined}
+  />
 </RoomSidePanel>

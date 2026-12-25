@@ -37,7 +37,11 @@ export default defineConfig({
   resolve: {
     alias: {
       '#src/transport/create': resolve(
-        nativeMobile ? 'src/transport/create.native.ts' : 'src/transport/create.ts'
+        process.env.SABLE_DESKTOP_ONLY === '1' && !process.env.VITEST
+          ? 'src/transport/create.plus.ts'
+          : nativeMobile
+            ? 'src/transport/create.native.ts'
+            : 'src/transport/create.ts'
       ),
       '#src/generated/wasm': resolve(wasmOutput),
     },
@@ -68,6 +72,18 @@ export default defineConfig({
     },
   },
   plugins: [
+    process.env.SABLE_DESKTOP_ONLY === '1' && {
+      name: 'native-matrix-transport',
+      enforce: 'pre' as const,
+      transform(code: string, id: string) {
+        if (!id.endsWith('/src/transport/web.ts')) return;
+        // Web workers aren't used by the desktop MessagePort connection.
+        return code.replace(
+          /^import (wasmVersion|coreWorkerUrl|searchWorkerUrl) from .*$/gm,
+          (_, name: string) => 'const ' + name + " = 'desktop-only';"
+        );
+      },
+    },
     emojiDataPlugin(),
     sentrySvelteKit({
       // The plugin detects the adapter from `svelte.config.js`, which this

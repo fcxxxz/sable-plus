@@ -213,6 +213,7 @@
       inputMode: preferences.inputMode,
       launchAtLogin: preferences.launchAtLogin,
       startMinimized: preferences.startMinimized,
+      windowHotkey: preferences.windowHotkey,
     });
   });
 

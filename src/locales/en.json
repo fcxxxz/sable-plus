@@ -92,6 +92,7 @@
     "unsavedChangesNotice": "You have unsaved changes."
   },
   "nav": {
+    "skipToContent": "Skip to main content",
     "primary": "Primary navigation",
     "quickTools": "Quick tools",
     "navigation": "Navigation",
@@ -1142,6 +1143,11 @@
     "flag": "Flags"
   },
   "timeline": {
+    "pylonOwner": "Group owner",
+    "matrixRoomAdmin": "Matrix room admin",
+    "bridgeHistoryTitle": "Forwarded chat history",
+    "bridgeHistoryMissing": "The bridge sent only a placeholder. Open the source chat to read the messages.",
+    "systemOpenFailed": "Could not open the original image in the default app.",
     "backToConversation": "Back to conversation",
     "jumpToOriginal": "Jump to original message",
     "originalMessage": "Original message",
@@ -1687,6 +1693,9 @@
     "reportReason": "Reason",
     "reportReasonHint": "Tell your homeserver administrators what is wrong with this message.",
     "reportSend": "Report",
+    "forwardInsecure": "Encryption is off or unknown in these rooms",
+    "forwardAnyway": "Forward anyway",
+    "forwardFind": "Room, room ID or Matrix ID",
     "forwardIncludeMetadata": "Include original event metadata",
     "forwardMetadataPreserved": "Existing forwards keep their original metadata.",
     "forwardTitle": "Forward to",
@@ -2065,6 +2074,7 @@
     "badgeSaveFailed": "Could not save your badge. Try again."
   },
   "settings": {
+    "plusEdition": "Independent fork of Sable · Manual updates · AGPL-3.0-or-later",
     "threadPresentation": "Threads and discussions",
     "threadPresentationHint": "On small screens, threads always use the full conversation view.",
     "threadPresentationTimeline": "Full conversation",
@@ -3183,6 +3193,9 @@
     "useCustomTitleBar": "Use {{appName}}’s title bar",
     "showSystemTrayIcon": "Show a tray icon",
     "launchAtLogin": "Open {{appName}} when you sign in",
+    "windowHotkey": "Global window shortcut",
+    "windowHotkeyMac": "Show or hide Sable Plus with ⌘ ⇧ S",
+    "windowHotkeyWindows": "Show or hide Sable Plus with Ctrl + Shift + S",
     "startMinimized": "Start hidden",
     "startMinimizedHint": "{{appName}} starts in the tray, or minimized when there is no tray icon. Takes effect the next time {{appName}} starts.",
     "hardwareAcceleration": "Hardware acceleration",
@@ -4057,6 +4070,8 @@
     "recoveryPhrase": "Drop the quotes to match words separately",
     "recoveryExclude": "Remove an -excluded term",
     "recoveryTerms": "Try fewer or different words",
+    "scopeRoom": "This room",
+    "scopeAll": "All rooms",
     "activeFilters": "Active filters",
     "removeFilter": "Remove {{filter}}",
     "coverageCount_one": "{{count, number}} message indexed so far.",
@@ -4340,6 +4355,7 @@
     }
   },
   "presence": {
+    "unknown": "Presence unknown",
     "online": "Online",
     "offline": "Offline",
     "unavailable": "Away",

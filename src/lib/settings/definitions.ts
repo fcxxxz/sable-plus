@@ -287,7 +287,7 @@ const SETTINGS = {
     account: true,
     device: true,
   }),
-  threadPresentation: choice<ThreadPresentation>(['timeline', 'panel'], 'timeline', {
+  threadPresentation: choice<ThreadPresentation>(['timeline', 'panel'], 'panel', {
     account: true,
     device: true,
   }),
@@ -604,6 +604,7 @@ const SETTINGS = {
   inputMode: choice(INPUT_MODES, 'auto', { device: true }),
   launchAtLogin: toggle(false, { device: true }),
   startMinimized: toggle(false, { device: true }),
+  windowHotkey: toggle(true, { device: true }),
 
   settingsSync: toggle(false, { device: true }),
   syncDrafts: toggle(true, { device: true }),

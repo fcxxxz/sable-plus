@@ -8,15 +8,26 @@
   import type { RoomSession } from './room-session.svelte.js';
 
   interface Props {
+    bridgeNetwork?: string;
     panels: RoomPanels;
     roomId: string;
     desktop: boolean;
     memberLoader: RoomMemberLoader;
     roomSession: RoomSession;
+    onInvite?: () => void;
     onMemberProfile: (userId: string, anchor: HTMLElement) => void;
   }
 
-  let { panels, roomId, desktop, memberLoader, roomSession, onMemberProfile }: Props = $props();
+  let {
+    panels,
+    bridgeNetwork,
+    roomId,
+    desktop,
+    memberLoader,
+    roomSession,
+    onInvite,
+    onMemberProfile,
+  }: Props = $props();
   const core = useCoreClient();
 
   let drawerMembers = $derived(memberLoader.roomId === roomId ? memberLoader.members : []);
@@ -29,6 +40,8 @@
 
 {#snippet drawer(modal: boolean)}
   <MembersDrawer
+    {bridgeNetwork}
+    view={panels.memberList}
     {roomId}
     members={drawerMembers}
     loading={membersLoading}
@@ -36,6 +49,8 @@
     powerTags={roomSession.powerTags}
     alwaysListedFrom={roomSession.alwaysListedFrom}
     {loadMembership}
+    {onInvite}
+    onClose={() => panels.closeMembers(desktop)}
     {onMemberProfile}
   />
 {/snippet}

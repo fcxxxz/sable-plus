@@ -35,7 +35,7 @@
         size="small"
         class="composer-expand"
         aria-pressed={expanded}
-        label={i18n.t('composer.expand')}
+        label={i18n.t(expanded ? 'composer.collapse' : 'composer.expand')}
       >
         {#if expanded}<ArrowsInSimpleIcon />{:else}<ArrowsOutSimpleIcon />{/if}
       </IconButton>

@@ -14,22 +14,28 @@ const release = process.argv.includes('--release');
 const out = join(here, 'dist');
 const addons = process.platform === 'freebsd' ? ['sable_node'] : ['sable_node', 'sable_audiofox'];
 
-execFileSync(
-  'cargo',
-  [
-    'build',
-    ...addons.flatMap((name) => ['-p', name.replace('_', '-')]),
-    ...(release ? ['--release'] : []),
-  ],
-  {
-    cwd: root,
-    stdio: 'inherit',
-  }
-);
+const prebuilt = process.env.SABLE_PREBUILT_DIR;
+if (!prebuilt)
+  execFileSync(
+    'cargo',
+    [
+      'build',
+      ...addons.flatMap((name) => ['-p', name.replace('_', '-')]),
+      ...(release ? ['--release'] : []),
+    ],
+    {
+      cwd: root,
+      stdio: 'inherit',
+    }
+  );
 
 const target = process.env.CARGO_TARGET_DIR ?? join(root, 'target');
 mkdirSync(out, { recursive: true });
 for (const name of addons) {
+  if (prebuilt) {
+    copyFileSync(join(prebuilt, name + '.node'), join(out, name + '.node'));
+    continue;
+  }
   const library = {
     darwin: `lib${name}.dylib`,
     freebsd: `lib${name}.so`,

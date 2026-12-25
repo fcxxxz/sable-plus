@@ -3,6 +3,65 @@
 import { flushSync } from 'svelte';
 import { expect, test, vi } from 'vitest';
 import { OpenRoomSearch, RoomPanels } from './room-panels.svelte.js';
+import { panelBounds } from './room-panel-size.svelte.js';
+
+test('the split is measured against the conversation and preserves the composer', () => {
+  expect(panelBounds(36, 16, 40)).toEqual({ preferred: 16, limit: 16, minimum: 14 });
+  expect(panelBounds(50, 16, 40).preferred).toBe(23);
+  expect(panelBounds(50, 16, 40).limit).toBeCloseTo(29);
+  expect(panelBounds(120, 16, 40)).toEqual({ preferred: 40, limit: 40, minimum: 16 });
+});
+
+test.each([
+  [18, 48],
+  [15.625, 37.5],
+  [16, 40],
+  [14, 40],
+])('the %s rem panel can still shrink at the narrowest split', (min, max) => {
+  expect(panelBounds(36, min, max)).toEqual({ preferred: 16, limit: 16, minimum: 14 });
+  expect(panelBounds(50, min, max).preferred).toBe(23);
+  expect(panelBounds(60, min, max, true).limit).toBe(20);
+});
+
+test('members stay open through a layout change and stay closed once dismissed', () => {
+  const panels = new RoomPanels();
+  panels.syncLayout(true);
+  panels.desktopMembersOpen = true;
+  panels.syncLayout(false);
+  expect(panels.membersOpen).toBe(true);
+  panels.syncLayout(true);
+  expect(panels.desktopMembersOpen).toBe(true);
+  panels.syncLayout(false);
+  panels.closeMembers(false);
+  panels.syncLayout(true);
+  expect(panels.side).toBeNull();
+});
+
+test('a narrow room does not open an unsolicited dialog for desktop defaults', () => {
+  const panels = new RoomPanels();
+  panels.desktopMembersOpen = true;
+  panels.syncLayout(false);
+  expect(panels.side).toBeNull();
+  panels.toggleSearch();
+  panels.toggleSearch();
+  expect(panels.side).toBeNull();
+  panels.toggleMembers(false);
+  panels.syncLayout(true);
+  expect(panels.desktopMembersOpen).toBe(true);
+  panels.openThread('$root');
+  panels.syncLayout(false);
+  expect(panels.membersOpen).toBe(false);
+  expect(panels.threadRootId).toBe('$root');
+});
+
+test('members replaces an open thread even when the drawer was already preferred', () => {
+  const panels = new RoomPanels();
+  panels.desktopMembersOpen = true;
+  panels.openThread('$root');
+  expect(panels.toggleMembers(true)).toBe(true);
+  expect(panels.threadRootId).toBeNull();
+  expect(panels.desktopMembersOpen).toBe(true);
+});
 
 test('opening a thread closes competing panels', () => {
   const panels = new RoomPanels();
@@ -162,4 +221,16 @@ test('resetting the panels from an effect does not close the next one opened', (
   expect(panels.threadsOpen).toBe(true);
   expect(runs).toBe(1);
   cleanup();
+});
+
+test('dismissing members in a narrow window survives a return to desktop search', () => {
+  const panels = new RoomPanels();
+  panels.syncLayout(true);
+  panels.desktopMembersOpen = true;
+  panels.syncLayout(false);
+  panels.closeMembers(false);
+  panels.syncLayout(true);
+  panels.toggleSearch();
+  panels.toggleSearch();
+  expect(panels.side).toBeNull();
 });

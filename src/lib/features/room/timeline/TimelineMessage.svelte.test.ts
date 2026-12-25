@@ -981,3 +981,21 @@ test('shows a defined thread card with participant avatars, latest sender, and t
     vi.unstubAllGlobals();
   }
 });
+
+test('an empty bridge history marker is explained and a real link remains available', async () => {
+  const message = item(false);
+  if (message.content.kind !== 'message') throw Error('fixture');
+  message.sender = '@pylon_example:test';
+  message.content.body = '[Chat History]';
+  message.content.html = '<span data-plain-body>[Chat History]</span>';
+  const view = render(TimelineItemHarness, {
+    props: { core, item: { item: message, collapsed: false } },
+  });
+  await tick();
+  expect(screen.getByText(/bridge sent only/i)).toBeInTheDocument();
+  view.unmount();
+  message.content.html = '<a href="https://example.org/record">[Chat History]</a>';
+  render(TimelineItemHarness, { props: { core, item: { item: message, collapsed: false } } });
+  await tick();
+  expect(screen.getByRole('link', { name: '[Chat History]' })).toBeInTheDocument();
+});

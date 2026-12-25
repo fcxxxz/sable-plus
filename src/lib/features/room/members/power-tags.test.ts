@@ -77,3 +77,12 @@ describe('powerTag', () => {
     expect(powerTag(-5, t).name).toBe('timeline.powerTagTeam({"level":-5})');
   });
 });
+
+it('uses the Pylon owner/admin mapping only for Pylon networks', () => {
+  expect(powerTag(75, t, {}, 'Matrix Pylon').name).toBe('timeline.pylonOwner');
+  expect(powerTag(50, t, {}, 'pylon').name).toBe('timeline.powerLevelAdmin');
+  expect(powerTag(100, t, {}, 'Matrix Pylon').name).toBe('timeline.matrixRoomAdmin');
+  expect(powerTag(75, t, {}, 'Other').name).toBe(powerTag(75, t).name);
+  const custom = { name: 'Community host', color: null, icon: null };
+  expect(powerTag(75, t, { 75: custom }, 'Matrix Pylon')).toEqual(custom);
+});

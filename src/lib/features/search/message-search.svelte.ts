@@ -15,15 +15,23 @@ import {
 
 const PAGE_SIZE = 30;
 const CONTEXT_LINES = 1;
+// Short delay for the local desktop index. Complex filters still use the longer coalescing window.
 const DEBOUNCE_MS = 200;
+const LOCAL_DEBOUNCE_MS = 100;
 const REFRESH_MS = 1_000;
 
 export const MESSAGE_SEARCH_FIELD_ID = 'message-search-field';
 
-function uniqueHits(hits: SearchHitView[]): SearchHitView[] {
-  return hits.filter(
-    (hit, index) => hits.findIndex((other) => other.event_id === hit.event_id) === index
-  );
+const emptyDirectory: SearchDirectory = { rooms: [], people: [] };
+
+export function uniqueHits(hits: SearchHitView[]): SearchHitView[] {
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to a single filter pass
+  const ids = new Set<string>();
+  return hits.filter(({ event_id }) => {
+    if (ids.has(event_id)) return false;
+    ids.add(event_id);
+    return true;
+  });
 }
 
 export interface RoomGroup {
@@ -52,27 +60,31 @@ export class MessageSearch {
   #background = false;
   #generation = 0;
   #served = 0;
+  #localPages = false;
   readonly resolved: ResolvedQuery;
 
-  constructor(core: CoreClient, directory: () => SearchDirectory) {
+  constructor(
+    core: CoreClient,
+    directory: () => SearchDirectory,
+    private readonly canSearchServer: (roomId: string) => boolean = () => true
+  ) {
     this.#core = core;
     this.#coverage = core.searchCoverage ?? null;
-    this.resolved = $derived(resolveSearchQuery(this.query, directory()));
+    // The WASM model deserializes the entire directory per query. Plain text,
+    // quoted phrases and exclusions need no room or person lookup.
+    this.resolved = $derived(
+      resolveSearchQuery(this.query, this.parsed.tokens.length === 0 ? emptyDirectory : directory())
+    );
   }
 
-  get parsed(): ParsedQuery {
-    return parseSearchQuery(this.query);
-  }
-
-  get words(): string[] {
-    return queryWords(this.parsed.text);
-  }
+  readonly parsed: ParsedQuery = $derived(parseSearchQuery(this.query));
+  readonly words: string[] = $derived(queryWords(this.parsed.text));
 
   get unresolved(): SearchToken[] {
     return this.resolved.unresolved;
   }
 
-  get groups(): RoomGroup[] {
+  readonly groups: RoomGroup[] = $derived.by(() => {
     const groups: RoomGroup[] = [];
 
     for (const hit of this.hits) {
@@ -83,7 +95,7 @@ export class MessageSearch {
     }
 
     return groups;
-  }
+  });
 
   get runnable(): boolean {
     const { text, phrases, tokens } = this.parsed;
@@ -110,7 +122,11 @@ export class MessageSearch {
 
     this.searching = true;
     this.refining = true;
-    this.#debounce = setTimeout(() => void this.#run(generation), DEBOUNCE_MS);
+    const simple =
+      this.parsed.text.length > 1 && this.parsed.tokens.every(({ operator }) => operator === 'in');
+    const delay =
+      import.meta.env.VITE_SABLE_PLUS === '1' && simple ? LOCAL_DEBOUNCE_MS : DEBOUNCE_MS;
+    this.#debounce = setTimeout(() => void this.#run(generation), delay);
   }
 
   setOrder(order: SearchOrder): void {
@@ -205,18 +221,56 @@ export class MessageSearch {
     const { text } = this.parsed;
 
     try {
-      const page = await searchMessages(this.#core.rpc, text, {
-        words: this.words,
-        filter: this.resolved.filter,
-        order: this.order,
-        limit: PAGE_SIZE,
-        offset,
-        context: CONTEXT_LINES,
-      });
-
+      const filter = this.resolved.filter;
+      const order = this.order;
+      const words = this.words;
+      // In 26.12.3 explicit state-event filtering is handled by the local index.
+      // false is also its default for ordinary messages. Keep the same order,
+      // room, sender filters and pagination instead of reversing the oldest page.
+      const read = (local: boolean) =>
+        searchMessages(this.#core.rpc, text, {
+          words,
+          filter: local ? { ...filter, state_events: false } : filter,
+          order,
+          limit: PAGE_SIZE,
+          offset,
+          context: CONTEXT_LINES,
+        });
+      let local = offset > 0 && this.#localPages;
+      let page = await read(local);
       if (generation !== this.#generation) return;
+      // A successful zero-hit server response bypasses Rust's error fallback.
+      // Try the device index once, only for the first page of a room query.
+      if (
+        offset === 0 &&
+        page.hits.length === 0 &&
+        order !== 'oldest' &&
+        text.trim() &&
+        filter.rooms.length === 1 &&
+        filter.state_events === null &&
+        this.canSearchServer(filter.rooms[0]) &&
+        filter.after_ts === null &&
+        filter.before_ts === null &&
+        filter.pattern === null &&
+        filter.pinned === null &&
+        filter.in_thread === null &&
+        !filter.not_rooms.length &&
+        !filter.mentions.length &&
+        !filter.not_mentions.length &&
+        !filter.has.length &&
+        !filter.not_has.length &&
+        !filter.phrases.length &&
+        !filter.exclude.length &&
+        !filter.file_types.length &&
+        !filter.not_file_types.length
+      ) {
+        local = true;
+        page = await read(true);
+        if (generation !== this.#generation) return;
+      }
 
       if (offset === 0) {
+        this.#localPages = local;
         this.hits = uniqueHits(page.hits);
       } else {
         this.#append(page.hits);

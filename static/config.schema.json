@@ -324,7 +324,7 @@
             "timeline",
             "panel"
           ],
-          "default": "timeline"
+          "default": "panel"
         },
         "alignOwnMessages": {
           "title": "Right-align own messages",
@@ -1937,6 +1937,11 @@
           "title": "Start hidden",
           "type": "boolean",
           "default": false
+        },
+        "windowHotkey": {
+          "title": "Global window shortcut",
+          "type": "boolean",
+          "default": true
         },
         "settingsSync": {
           "title": "Sync settings across devices",
@@ -2058,7 +2063,7 @@
             "timeline",
             "panel"
           ],
-          "default": "timeline"
+          "default": "panel"
         },
         "alignOwnMessages": {
           "title": "Right-align own messages",
@@ -3671,6 +3676,11 @@
           "title": "Start hidden",
           "type": "boolean",
           "default": false
+        },
+        "windowHotkey": {
+          "title": "Global window shortcut",
+          "type": "boolean",
+          "default": true
         },
         "settingsSync": {
           "title": "Sync settings across devices",

@@ -45,6 +45,9 @@ export function createRedirectUri(
 }
 
 export function nativeRedirectUri(loginType: RedirectLoginType): string {
+  if (import.meta.env.VITE_SABLE_PLUS === '1') {
+    return loginType === 'oidc' ? 'local.sable.plus:/login' : 'local.sable.plus://login';
+  }
   if (__SABLE_STABLE__) {
     return loginType === 'oidc' ? 'moe.sable.app:/login' : 'sable://login';
   }

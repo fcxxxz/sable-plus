@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "src/service-worker",
+    "src/**/*.browser.test.ts",
+    "tests/e2e/fixtures/*.browser.test.ts",
+    "tests/vitest-browser-setup.ts",
+    "src/worker/core.worker.ts",
+    "src/worker/core.worker.test.ts",
+    "src/worker/search-db.worker.ts"
+  ]
+}

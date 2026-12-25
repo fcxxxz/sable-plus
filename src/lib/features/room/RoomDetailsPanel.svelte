@@ -24,7 +24,7 @@
   import type { RoomMemberLoader } from '#lib/rooms/room-members.svelte.ts';
   import { useCoreClient } from '#lib/core/context.ts';
   import type { RoomSession } from './room-session.svelte';
-  import MemberList from './members/MemberList.svelte';
+  import MembersDrawer from './members/MembersDrawer.svelte';
   import RoomMediaAttachments from './media/RoomMediaAttachments.svelte';
   import RoomFileAttachments from './media/RoomFileAttachments.svelte';
   import RoomLinkAttachments from './media/RoomLinkAttachments.svelte';
@@ -32,8 +32,6 @@
   import ThreadList from './conversation/ThreadList.svelte';
   import RoomNotifications from './RoomNotifications.svelte';
   import WidgetList from '../widgets/WidgetList.svelte';
-  import type { MembershipFilter } from '#lib/rooms/member-listing.ts';
-  import MemberListControls from './members/MemberListControls.svelte';
   import RoomNotificationsControls from './RoomNotificationsControls.svelte';
   import RoomPinList from './RoomPinList.svelte';
   import RoomDetailsMenu from './RoomDetailsMenu.svelte';
@@ -62,6 +60,7 @@
   }
 
   let {
+    panels,
     open = $bindable(),
     room,
     roomSession,
@@ -87,8 +86,6 @@
     i18n.t('room.rulesHeading', { name: rulesSourceName ?? room.name })
   );
 
-  let memberSearch = $state('');
-  let memberFilter = $state<MembershipFilter>('join');
   let notificationQuery = $state('');
   let notificationFilter = $state<'all' | 'mentions'>('all');
 
@@ -133,24 +130,18 @@
 {/snippet}
 
 {#snippet members()}
-  <div class="member-list">
-    <div class="controls">
-      <MemberListControls bind:search={memberSearch} bind:filter={memberFilter} membership />
-    </div>
-    <div class="members" {@attach scrollHint}>
-      <MemberList
-        roomId={room.room_id}
-        members={drawerMembers}
-        loading={membersLoading}
-        powerTags={roomSession.powerTags}
-        alwaysListedFrom={roomSession.alwaysListedFrom}
-        search={memberSearch}
-        filter={memberFilter}
-        {loadMembership}
-        {onMemberProfile}
-      />
-    </div>
-  </div>
+  <MembersDrawer
+    compact
+    bridgeNetwork={room.bridge?.network}
+    view={panels.memberList}
+    roomId={room.room_id}
+    members={drawerMembers}
+    loading={membersLoading}
+    powerTags={roomSession.powerTags}
+    alwaysListedFrom={roomSession.alwaysListedFrom}
+    {loadMembership}
+    {onMemberProfile}
+  />
 {/snippet}
 
 {#snippet pins()}
@@ -494,27 +485,11 @@
     color: var(--bg-on-container);
   }
 
-  .member-list {
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-
-    .members {
-      overflow-y: auto;
-    }
-  }
-
-  .member-list,
   .notifications {
     .controls {
       background-color: var(--bg-container);
       border-bottom: var(--border-width) solid var(--bg-container-line);
       padding: var(--space-400);
-    }
-  }
-
-  .notifications {
-    .controls {
       display: flex;
       flex-direction: column;
       row-gap: var(--space-300);

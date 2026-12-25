@@ -72,6 +72,20 @@ export const desktopCategories: SettingsCategory[] = isElectron()
             supported: supportsTray,
           },
           {
+            key: 'windowHotkey',
+            section: 'window',
+            icon: DesktopIcon,
+            name: 'settings.windowHotkey',
+            description:
+              electronBridge()?.platform === 'darwin'
+                ? 'settings.windowHotkeyMac'
+                : 'settings.windowHotkeyWindows',
+            type: 'boolean',
+            supported: () =>
+              import.meta.env.VITE_SABLE_PLUS === '1' &&
+              ['darwin', 'win32'].includes(electronBridge()?.platform ?? ''),
+          },
+          {
             key: 'launchAtLogin',
             section: 'window',
             icon: DesktopIcon,

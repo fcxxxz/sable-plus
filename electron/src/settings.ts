@@ -23,6 +23,7 @@ const DEFAULTS = {
   customTitleBar: process.platform === 'win32',
   launchAtLogin: false,
   startMinimized: false,
+  windowHotkey: true,
 } as const;
 
 const SettingsSchema = v.object({
@@ -35,6 +36,7 @@ const SettingsSchema = v.object({
   customTitleBar: v.fallback(v.boolean(), DEFAULTS.customTitleBar),
   launchAtLogin: v.fallback(v.boolean(), DEFAULTS.launchAtLogin),
   startMinimized: v.fallback(v.boolean(), DEFAULTS.startMinimized),
+  windowHotkey: v.fallback(v.boolean(), DEFAULTS.windowHotkey),
 });
 
 export type Settings = v.InferOutput<typeof SettingsSchema>;

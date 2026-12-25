@@ -158,7 +158,7 @@
             "timeline",
             "panel"
           ],
-          "default": "timeline"
+          "default": "panel"
         },
         "alignOwnMessages": {
           "title": "Right-align own messages",
@@ -1223,7 +1223,7 @@
             "timeline",
             "panel"
           ],
-          "default": "timeline"
+          "default": "panel"
         },
         "alignOwnMessages": {
           "title": "Right-align own messages",

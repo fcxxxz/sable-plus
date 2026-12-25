@@ -27,7 +27,28 @@ function named(level: number, t: Translate, tags: PowerLevelTagMap): PowerLevelT
   return fallback ? { name: t(fallback.key), color: fallback.color, icon: null } : null;
 }
 
-export function powerTag(level: number, t: Translate, tags: PowerLevelTagMap = {}): PowerLevelTag {
+// Matrix Pylon maps OneBot owner/admin to 75/50 (connector/chatinfo.go).
+// These labels must not add a grantable role or change the underlying permissions.
+export function bridgeRole(
+  level: number,
+  network: string | null | undefined,
+  t: Translate
+): PowerLevelTag | null {
+  if (!network || !/^(?:matrix[ -])?pylon$/i.test(network.trim())) return null;
+  if (level === 75) return { name: t('timeline.pylonOwner'), color: '#b97409', icon: '👑' };
+  if (level === 50) return { name: t('timeline.powerLevelAdmin'), color: '#2475d0', icon: '🛡️' };
+  if (level === 100) return { name: t('timeline.matrixRoomAdmin'), color: '#0088ff', icon: null };
+  return null;
+}
+
+export function powerTag(
+  level: number,
+  t: Translate,
+  tags: PowerLevelTagMap = {},
+  network?: string | null
+): PowerLevelTag {
+  const bridge = bridgeRole(level, network, t);
+  if (bridge) return tagForLevel(tags, level) ?? bridge;
   const exact = named(level, t, tags);
   if (exact) return exact;
 

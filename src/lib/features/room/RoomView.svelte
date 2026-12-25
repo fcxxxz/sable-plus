@@ -56,7 +56,7 @@
   import { AppLayout } from '#lib/ui/app-layout.svelte.js';
   import { BREAKPOINTS } from '#lib/ui/breakpoints.js';
   import { composerClearance } from '#lib/ui/composer-clearance.svelte.js';
-  import { PanelWidth } from '#lib/ui/panel-width.svelte.js';
+  import { PanelWidth, remFromPixels } from '#lib/ui/panel-width.svelte.js';
   import { providePanelStage } from '#lib/ui/motion.js';
 
   import { preferences } from '#lib/settings/preferences.svelte.js';
@@ -83,7 +83,6 @@
   import ChatBackground from './timeline/ChatBackground.svelte';
   import TimelineList from './timeline/TimelineList.svelte';
   import type { TimelineCallbacks } from './timeline/timeline-row.svelte.js';
-  import { tagForLevel } from './settings/power-level-tags.js';
   import { memberListChanges } from './settings/member-list.svelte.js';
   import { provideSenderRoles, type SenderRole } from './members/sender-roles.js';
   import { powerTag } from './members/power-tags';
@@ -97,6 +96,7 @@
   import { RoomUnreadMentions } from './room-unread-mentions.svelte.js';
   import { MemberProfile } from './members/member-profile.svelte.js';
   import { RoomPanels, useOpenRoomSearch } from './room-panels.svelte.js';
+  import { provideRoomSize } from './room-panel-size.svelte.js';
   import { TombstoneJoin } from './room-tombstone-join.svelte.js';
   import RoomCallStage from './RoomCallStage.svelte';
   import RoomVoiceChat from './RoomVoiceChat.svelte';
@@ -522,10 +522,13 @@
     if (!tags) return {};
     return Object.fromEntries(
       memberLoader.members.flatMap((member) => {
-        const tag = tagForLevel(tags, member.power_level);
-        const icon = tag?.icon ?? null;
-        const color = powerTag(member.power_level, i18n.t, tags).color;
-        return icon || color ? [[member.user_id, { icon, name: tag?.name ?? null, color }]] : [];
+        const { icon, name, color } = powerTag(
+          member.power_level,
+          i18n.t,
+          tags,
+          resolvedRoom?.bridge?.network
+        );
+        return icon || color ? [[member.user_id, { icon, name, color }]] : [];
       })
     );
   });
@@ -572,10 +575,21 @@
       (ancestorSpaceKey.length > 0 || cosmeticsSpaceId !== null)
   );
   let pinsOpen = $state(false);
-  let desktop = $derived(sidePanels.current);
+  let roomWidth = $state(0);
+  let roomRem = $derived(roomWidth ? remFromPixels(roomWidth) : 0);
+  let desktop = $derived(!phone && (roomRem ? roomRem >= 36 : sidePanels.current));
   let threadInPanel = $derived(desktop && preferences.threadPresentation === 'panel');
-  let voiceView = $derived(isVoiceRoom && (!voiceChat.open || desktop));
-  let voiceChatBeside = $derived(isVoiceRoom && voiceChat.open && desktop);
+  // The call stage, chat and an open panel need three usable columns.
+  let hasPanel = $derived(panels.threadRootId !== null ? threadInPanel : panels.side !== null);
+  let voiceBeside = $derived(desktop && (roomRem >= 58 || !hasPanel));
+  let voiceView = $derived(isVoiceRoom && (!voiceChat.open || voiceBeside));
+  let voiceChatBeside = $derived(isVoiceRoom && voiceChat.open && voiceBeside);
+  provideRoomSize(() => ({ roomRem, threeColumns: voiceChatBeside && hasPanel }));
+  $effect.pre(() => {
+    if (!roomWidth) return;
+    const wide = desktop;
+    untrack(() => panels.syncLayout(wide));
+  });
   let typingUserIds = $derived(roomList.typingUserIds(resolvedRoomId));
   let typingUsers = $derived(
     preferences.hideTypingIndicators
@@ -885,7 +899,7 @@
   }
 
   function openSearch(): void {
-    if (!desktop) {
+    if (phone) {
       searchInRoom(resolvedRoom, resolvedRoomId);
       return;
     }
@@ -894,7 +908,7 @@
 
   $effect(() =>
     openRoomSearch.register(() => {
-      if (!desktop) searchInRoom(resolvedRoom, resolvedRoomId);
+      if (phone) searchInRoom(resolvedRoom, resolvedRoomId);
       else if (!panels.searchOpen) panels.toggleSearch();
     })
   );
@@ -1072,16 +1086,19 @@
     isVoice={resolvedRoom?.room_kind === 'voice'}
     callParticipants={resolvedRoom?.call_participants ?? []}
     members={memberLoader.members}
-    membersOpen={desktop ? panels.desktopMembersOpen : panels.membersOpen}
+    membersOpen={desktop
+      ? panels.desktopMembersOpen && panels.threadRootId === null
+      : panels.membersOpen}
     joinRequests={joinRequests.unseen(resolvedRoomId).length > 0}
     searchOpen={panels.searchOpen}
     onCall={callOffered && !isVoiceRoom ? startCall : null}
     onToggleChat={isVoiceRoom ? () => (voiceChat.open = !voiceChat.open) : null}
     chatOpen={voiceChat.open}
-    chatBeside={desktop}
+    chatBeside={voiceBeside}
     onBack={backToRoomList}
     {backUnread}
     onMembers={toggleMembers}
+    onSettings={() => (settingsOpen = true)}
     onSearch={openSearch}
     onTopic={() => (topicOpen = true)}
     onHeaderClick={resolvedRoom ? () => (detailsOpen = true) : undefined}
@@ -1133,6 +1150,8 @@
 
 <main
   class="room-view"
+  class:three-columns={voiceChatBeside && hasPanel}
+  bind:clientWidth={roomWidth}
   aria-label={i18n.t('timeline.label')}
   data-inset-owner={voiceView ? 'top' : 'top bottom'}
 >
@@ -1207,14 +1226,15 @@
   {/if}
 
   <RoomSidePanels
+    bridgeNetwork={resolvedRoom?.bridge?.network}
     {panels}
-    room={resolvedRoom}
     roomId={resolvedRoomId}
     {desktop}
     {threads}
     {memberLoader}
     {roomSession}
     {canManageWidgets}
+    onInvite={roomSession.permissions?.can_invite ? () => (inviteOpen = true) : undefined}
     onOpenThread={openThread}
     onJump={jumpToEvent}
     onMatrixLink={handleMatrixLink}
@@ -1384,13 +1404,17 @@
 
     .timeline {
       height: auto;
-      min-width: min(var(--room-column-min-width), 100cqi - var(--side-panel-min-width));
+      min-width: 0;
     }
 
     .room-view.room-view > :global(:is(aside, .thread-view.side-panel)) {
       flex-shrink: 1;
-      max-width: calc(100cqi - var(--room-column-min-width));
+      max-width: min(58cqi, 100cqi - 20rem);
       min-width: var(--side-panel-min-width);
+    }
+
+    .room-view.three-columns > :global(:is(aside, .thread-view.side-panel)) {
+      max-width: calc((100cqi - 20rem) / 2);
     }
 
     .composer-dock {

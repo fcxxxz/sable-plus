@@ -10,13 +10,14 @@
   import { powerTag } from './power-tags.js';
 
   interface Props {
+    bridgeNetwork?: string;
     ownPowerLevel: number;
     currentLevel: number;
     powerTags: PowerLevelTagMap | null;
     onSelect: (level: number) => void;
   }
 
-  let { ownPowerLevel, currentLevel, powerTags, onSelect }: Props = $props();
+  let { bridgeNetwork, ownPowerLevel, currentLevel, powerTags, onSelect }: Props = $props();
 
   // The spec caps what you may grant at your own level.
   let powerRoles = $derived(
@@ -25,7 +26,10 @@
         (level) => level <= ownPowerLevel && level !== FOUNDER_POWER_LEVEL && level !== currentLevel
       )
       .sort((left, right) => right - left)
-      .map((level) => ({ level, label: powerTag(level, i18n.t, powerTags ?? {}).name }))
+      .map((level) => ({
+        level,
+        label: powerTag(level, i18n.t, powerTags ?? {}, bridgeNetwork).name,
+      }))
   );
 </script>
 

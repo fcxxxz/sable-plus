@@ -4,6 +4,7 @@ import {
   BrowserWindow,
   desktopCapturer,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
@@ -40,6 +41,7 @@ import type {
 
 import { deepLinksIn, deepLinkSchemes } from './deep-links';
 import { AuthLoopback } from './auth-loopback';
+import { WindowHotkey } from './window-hotkey';
 import { CallShortcuts, validBindings } from './call-shortcuts';
 import { autostartAvailable, setLaunchAtLogin } from './autostart';
 import { installMethod } from './install-method';
@@ -57,6 +59,7 @@ import { flushWritesBeforeQuit, writeJson } from './persistence';
 import { spellCheckerLanguages } from './spellcheck';
 import { forgetSystemTimeFormat, systemTimeFormat } from './system-time-format';
 import { writeDownload } from './downloads';
+import { SystemImages } from './system-image';
 import { shareFile } from './share';
 import { readThemeFile } from './theme-files';
 import * as screenAudio from './screen-audio';
@@ -84,7 +87,14 @@ declare const __SABLE_APP_VERSION__: string;
 
 ignoreBrokenPipes([process.stdout, process.stderr]);
 
-const IDENTIFIER = process.env.SABLE_IDENTIFIER ?? __SABLE_IDENTIFIER__;
+// Packaged Plus instances can only select a disposable QA profile in their own namespace.
+const profileOverride = process.env.SABLE_IDENTIFIER;
+const IDENTIFIER =
+  __SABLE_IDENTIFIER__ === 'local.sable.plus' && app.isPackaged
+    ? profileOverride && /^local\.sable\.plus\.qa[0-9]+$/.test(profileOverride)
+      ? profileOverride
+      : __SABLE_IDENTIFIER__
+    : (profileOverride ?? __SABLE_IDENTIFIER__);
 const callShortcuts = new CallShortcuts((event) => {
   if (mainWindow && !mainWindow.isDestroyed())
     mainWindow.webContents.send('sable-call-shortcut', event);
@@ -178,7 +188,11 @@ if (process.platform === 'win32') app.commandLine.appendSwitch('force-color-prof
 if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
 if (process.platform === 'win32') {
   app.setAppUserModelId(
-    IDENTIFIER === 'moe.sable.client' ? 'moe.sable.client' : 'moe.sable.next.electron'
+    IDENTIFIER.startsWith('local.sable.plus')
+      ? IDENTIFIER
+      : IDENTIFIER === 'moe.sable.client'
+        ? 'moe.sable.client'
+        : 'moe.sable.next.electron'
   );
 }
 
@@ -207,6 +221,7 @@ function isAppFrame(frame: WebFrameMain | null | undefined): boolean {
 }
 
 const pagePolicies = new Map<string, string>();
+const assetPolicy = cspHeader(__SABLE_CSP__);
 
 async function pagePolicy(file: string): Promise<string> {
   const cached = pagePolicies.get(file);
@@ -237,7 +252,10 @@ async function serveApp(request: Request): Promise<Response> {
   const inside = !fromDist.startsWith('..') && !isAbsolute(fromDist);
   const entry = inside ? await stat(path).catch(() => undefined) : undefined;
   const file = entry?.isDirectory() ? join(path, 'index.html') : path;
-  const found = entry !== undefined && (await stat(file).catch(() => undefined))?.isFile();
+  // Use the first stat for ordinary JS, CSS, font and WASM assets.
+  const found = entry?.isDirectory()
+    ? (await stat(file).catch(() => undefined))?.isFile()
+    : entry?.isFile();
   const target = found ? file : join(distDir, '404.html');
   if (target.endsWith('.html') && bundleReplaced()) {
     app.relaunch(relaunchOptions(process.argv, process.env.APPIMAGE));
@@ -248,9 +266,7 @@ async function serveApp(request: Request): Promise<Response> {
 
   const headers = new Headers({
     'Content-Type': type === 'text/html' || type === 'text/plain' ? `${type}; charset=utf-8` : type,
-    'Content-Security-Policy': target.endsWith('.html')
-      ? await pagePolicy(target)
-      : cspHeader(__SABLE_CSP__),
+    'Content-Security-Policy': target.endsWith('.html') ? await pagePolicy(target) : assetPolicy,
     'Document-Policy': 'js-profiling',
   });
   // Not `net.fetch`: one network loader per module exhausts Chromium's pool on first load.
@@ -301,6 +317,46 @@ function trayIconPath(): string {
   return app.isPackaged
     ? join(resourcesDir, `sable-tray.${extension}`)
     : join(app.getAppPath(), `../src-tauri/icons/icon.${extension}`);
+}
+
+const windowHotkey = new WindowHotkey(
+  process.platform,
+  globalShortcut,
+  () => mainWindow,
+  () => {
+    if (quitting) return;
+    startHidden = false;
+    if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createWindow();
+    if (process.platform === 'darwin') {
+      app.show();
+      app.focus({ steal: true });
+    }
+    showMainWindow();
+  },
+  () => {
+    if (process.platform === 'darwin') app.hide();
+    else if (mainWindow && desktopTray.available) hideToTray(mainWindow);
+    else mainWindow?.minimize();
+  },
+  () => {
+    const key = process.platform === 'darwin' ? '⌘⇧S' : 'Ctrl+Shift+S';
+    const zh = app.getLocale().startsWith('zh');
+    void dialog.showMessageBox({
+      type: 'warning',
+      message: zh ? key + ' 暂时无法使用' : key + ' is unavailable',
+      detail: zh
+        ? '请检查其他应用是否占用了快捷键，然后在桌面设置中重新启用。'
+        : 'Check other applications for a conflict and re-enable the shortcut in Desktop settings.',
+    });
+  }
+);
+function setWindowHotkey(enabled: boolean): void {
+  if (
+    IDENTIFIER === 'local.sable.plus' &&
+    (process.platform === 'darwin' || process.platform === 'win32')
+  ) {
+    windowHotkey.enable(enabled && !quitting);
+  }
 }
 
 const desktopTray = new DesktopTray(trayIconPath(), () => mainWindow);
@@ -473,6 +529,7 @@ ipcMain.on('sable-apply-settings', (event, value: unknown) => {
       console.error('[sable autostart] could not update the login item', error);
     });
   }
+  if (next.windowHotkey !== settings.windowHotkey) setWindowHotkey(next.windowHotkey);
   settings = next;
   persistSettings();
   for (const contents of webContents.getAllWebContents()) {
@@ -854,6 +911,15 @@ ipcMain.handle('sable-save-file', async (event, request: unknown) => {
   return { path: filePath };
 });
 
+const systemImages = new SystemImages(app.getPath('userData'), (path) => shell.openPath(path));
+
+ipcMain.handle('sable-open-image', async (event, bytes: unknown) => {
+  if (!isAppFrame(event.senderFrame) || event.senderFrame !== mainWindow?.webContents.mainFrame) {
+    throw new Error('Invalid image origin');
+  }
+  await systemImages.open(bytes);
+});
+
 ipcMain.handle('sable-share-file', async (event, request: unknown) => {
   if (!isAppFrame(event.senderFrame)) throw new Error('Invalid share origin');
   const window = BrowserWindow.fromWebContents(event.sender);
@@ -944,6 +1010,12 @@ function registerDeepLinks(): void {
     void claimSchemes(join(xdgDataHome(), 'applications'), IDENTIFIER, DEEP_LINK_SCHEMES);
   } else if (app.isPackaged) {
     for (const scheme of DEEP_LINK_SCHEMES) {
+      // Keep the user's existing Matrix and Sable URL handlers.
+      if (
+        IDENTIFIER.startsWith('local.sable.plus') &&
+        (scheme !== IDENTIFIER || IDENTIFIER !== 'local.sable.plus')
+      )
+        continue;
       app.setAsDefaultProtocolClient(scheme);
     }
   }
@@ -967,9 +1039,12 @@ if (!app.requestSingleInstanceLock()) {
     showMainWindow();
   });
 
+  systemImages.clear();
+  app.once('will-quit', () => systemImages.clear());
   const beginQuit = () => {
     if (quitting) return;
     quitting = true;
+    windowHotkey.enable(false);
     callShortcuts.stop();
     screenAudio.stop();
     if (mainWindow && !mainWindow.isDestroyed()) rememberWindowState(mainWindow);
@@ -1032,5 +1107,6 @@ if (!app.requestSingleInstanceLock()) {
     }
     registerUpdater(isAppFrame);
     mainWindow = createWindow();
+    setWindowHotkey(settings.windowHotkey);
   });
 }

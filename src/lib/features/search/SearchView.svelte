@@ -8,6 +8,7 @@
   import XIcon from 'phosphor-svelte/lib/XIcon';
 
   import { useCoreClient } from '#lib/core/context.js';
+  import { preferences } from '#lib/settings/preferences.svelte.js';
   import { i18n } from '#lib/i18n.js';
   import { roomSectionPath } from '#lib/rooms/permalink.js';
   import { useRoomList } from '#lib/rooms/room-list.svelte.js';
@@ -51,9 +52,12 @@
   interface Props {
     panel?: boolean;
     initialQuery?: string;
+    beforeJump?: () => Promise<void>;
+    resume?: () => { query: string; order: SearchOrder } | undefined;
+    onChange?: (next: { query: string; order: SearchOrder }) => void;
   }
 
-  let { panel = false, initialQuery = '' }: Props = $props();
+  let { panel = false, initialQuery = '', beforeJump, resume, onChange }: Props = $props();
   const core = useCoreClient();
   const roomList = useRoomList();
   const senders = new SenderDirectory(core);
@@ -70,15 +74,27 @@
     knownSenders.map((sender) => ({ user_id: sender.userId, display_name: sender.displayName }))
   );
   let directory = $derived({ rooms, people });
-  const search = new MessageSearch(core, () => directory);
+  const search = new MessageSearch(
+    core,
+    () => directory,
+    (roomId) => preferences.serverSearch && roomList.byId(roomId)?.encrypted !== true
+  );
 
   const LOOKUP_DELAY_MS = 300;
   const PEOPLE_OPERATORS: ReadonlySet<string> = new Set(['from', 'mentions', 'with']);
   let lookupTimer: ReturnType<typeof setTimeout> | undefined;
   let destroyed = false;
 
-  search.query = untrack(() => (panel ? initialQuery : (page.url.searchParams.get('q') ?? '')));
-  search.order = untrack(() => (panel ? 'recent' : orderFrom(page.url.searchParams.get('order'))));
+  const saved = untrack(() => resume?.());
+  search.query = untrack(() =>
+    panel ? (saved?.query ?? initialQuery) : (page.url.searchParams.get('q') ?? '')
+  );
+  search.order = untrack(() =>
+    panel ? (saved?.order ?? 'recent') : orderFrom(page.url.searchParams.get('order'))
+  );
+  $effect(() => {
+    onChange?.({ query: search.query, order: search.order });
+  });
   if (search.query !== '') {
     search.schedule();
     scheduleLookup();
@@ -111,6 +127,21 @@
   );
 
   let field = $derived(splitTokenField(search.query, search.parsed));
+  let sources = $derived({
+    rooms: roomList.rooms.map((room) => ({
+      id: room.room_id,
+      alias: room.canonical_alias,
+      name: room.display_name,
+      avatarUrl: room.display_avatar_url,
+    })),
+    senders: knownSenders,
+    spaces: spaces.map((space) => ({
+      id: space.room_id,
+      alias: space.canonical_alias,
+      name: space.name,
+      avatarUrl: space.avatar_url,
+    })),
+  });
   let suggestions = $derived(
     showingRecent
       ? [
@@ -122,25 +153,7 @@
           { id: CLEAR_RECENT, label: i18n.t('search.clearRecent'), insert: '' },
         ]
       : suggestionsOpen
-        ? suggestionsFor(
-            search.query,
-            {
-              rooms: roomList.rooms.map((room) => ({
-                id: room.room_id,
-                alias: room.canonical_alias,
-                name: room.display_name,
-                avatarUrl: room.display_avatar_url,
-              })),
-              senders: knownSenders,
-              spaces: spaces.map((space) => ({
-                id: space.room_id,
-                alias: space.canonical_alias,
-                name: space.name,
-                avatarUrl: space.avatar_url,
-              })),
-            },
-            showOperatorList || field.draft.trim() === ''
-          )
+        ? suggestionsFor(search.query, sources, showOperatorList || field.draft.trim() === '')
         : []
   );
   let active = $derived(Math.min(activeSuggestion, Math.max(0, suggestions.length - 1)));
@@ -443,6 +456,23 @@
     }
   }
 
+  let scopes = $derived(
+    field.chips.filter((token) => ['in', 'space'].includes(token.operator) && !token.negated)
+  );
+  let scoped = $derived(
+    scopes.length === 1 && chipText(search.query, scopes[0]) === initialQuery.trim()
+  );
+  function setScope(current: boolean): void {
+    const kept = field.chips
+      .filter((chip) => !['in', 'space'].includes(chip.operator) || chip.negated)
+      .map((chip) => chipText(search.query, chip));
+    if (current) kept.unshift(initialQuery.trim());
+    search.query = composeQuery(kept, field.draft);
+    input?.focus();
+    suggestionsOpen = false;
+    runSearch();
+  }
+
   function clearQuery(): void {
     if (search.query === '') return;
     search.query = '';
@@ -477,6 +507,7 @@
 
   async function openHit(hit: SearchHitView): Promise<void> {
     remember();
+    if (beforeJump) await beforeJump();
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath() resolves the route itself
     await goto(roomSectionPath(roomList.rooms, hit.room_id, hit.event_id));
   }
@@ -498,6 +529,22 @@
 
 {#snippet content()}
   <div class={['search-view', { panel }]}>
+    {#if panel && initialQuery.startsWith('in:')}
+      <div class="scope">
+        <Button
+          size="small"
+          variant={scoped ? 'secondary' : 'ghost'}
+          aria-pressed={scoped}
+          onclick={() => setScope(true)}>{i18n.t('search.scopeRoom')}</Button
+        >
+        <Button
+          size="small"
+          variant={scopes.length === 0 ? 'secondary' : 'ghost'}
+          aria-pressed={scopes.length === 0}
+          onclick={() => setScope(false)}>{i18n.t('search.scopeAll')}</Button
+        >
+      </div>
+    {/if}
     <div class="search-bar">
       <div class="field">
         <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -809,6 +856,10 @@
     justify-content: space-between;
   }
 
+  .scope {
+    display: flex;
+    gap: var(--space-100);
+  }
   .search-bar {
     align-items: flex-start;
     display: flex;

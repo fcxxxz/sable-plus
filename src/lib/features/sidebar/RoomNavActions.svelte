@@ -134,7 +134,7 @@
   {#snippet action(href: string, label: string, icon: Component)}
     {@const Icon = icon}
     {@const active = pathname === href}
-    <Tooltip {label} side="right" disabled={!collapsed}>
+    <Tooltip {label} side={collapsed ? 'right' : 'bottom'}>
       {#snippet trigger({ props })}
         <!-- eslint-disable svelte/no-navigation-without-resolve -- callers pass resolved hrefs -->
         <a
@@ -143,13 +143,12 @@
           {href}
           draggable="false"
           onclick={() => onNavigate?.(href)}
-          aria-label={collapsed ? label : undefined}
+          aria-label={label}
           aria-current={active ? 'page' : undefined}
         >
           <span class="room-icon" aria-hidden="true"
             ><Icon weight={active ? 'fill' : 'regular'} /></span
           >
-          {#if !collapsed}<span class="room-text"><span class="room-name">{label}</span></span>{/if}
         </a>
         <!-- eslint-enable svelte/no-navigation-without-resolve -->
       {/snippet}
@@ -157,18 +156,17 @@
   {/snippet}
   {#snippet findOrJoin(label: string, icon: Component)}
     {@const Icon = icon}
-    <Tooltip {label} side="right" disabled={!collapsed}>
+    <Tooltip {label} side={collapsed ? 'right' : 'bottom'}>
       {#snippet trigger({ props })}
         <button
           {...props}
           type="button"
           class="room-nav-trigger"
-          aria-label={collapsed ? label : undefined}
+          aria-label={label}
           style="text-align: start"
           onclick={() => openFindOrJoin()}
         >
           <span class="room-icon" aria-hidden="true"><Icon /></span>
-          {#if !collapsed}<span class="room-text"><span class="room-name">{label}</span></span>{/if}
         </button>
       {/snippet}
     </Tooltip>
@@ -177,18 +175,16 @@
     {@const label = i18n.t('nav.newMenu')}
     <ActionMenu {label} side="right" align="start">
       {#snippet trigger({ props: menuProps })}
-        <Tooltip {label} side="right" disabled={!collapsed}>
+        <Tooltip {label} side={collapsed ? 'right' : 'bottom'}>
           {#snippet trigger({ props })}
             <button
               {...mergeProps(props, menuProps)}
               type="button"
               class="room-nav-trigger"
-              aria-label={collapsed ? label : undefined}
+              aria-label={label}
               style="align-items: center; display: flex; gap: var(--space-200); text-align: start"
             >
               <span class="room-icon" aria-hidden="true"><PlusIcon /></span>
-              {#if !collapsed}<span class="room-text"><span class="room-name">{label}</span></span
-                >{/if}
             </button>
           {/snippet}
         </Tooltip>
@@ -304,20 +300,14 @@
     width: var(--icon-size-small);
   }
 
-  .room-name,
-  :global(.room-nav-trigger .room-name) {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .room-nav-actions:not(.collapsed) {
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
   }
 
-  .room-text,
-  :global(.room-nav-trigger .room-text) {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-width: 0;
+  .room-nav-actions:not(.collapsed) :is(a, button) {
+    justify-content: center;
+    padding: 0;
   }
 
   .room-nav-actions a:focus-visible {

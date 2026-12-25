@@ -29,3 +29,20 @@ test('ending a signed-in view clears media before the next session mounts', asyn
   render(MediaViewerHost);
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
+
+test('desktop opens original Matrix images through the OS without mounting the in-app gallery', async () => {
+  const openImage = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('sableElectron', { openImage, platform: 'darwin' });
+  try {
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    core.fetchMedia.mockResolvedValue(bytes);
+    render(MediaViewerHost);
+    viewer.open('$item', () => [imageItem()]);
+    await vi.waitFor(() => expect(openImage).toHaveBeenCalledWith(bytes), { timeout: 650 });
+    expect(core.fetchMedia).toHaveBeenCalledWith('mxc://example.org/photo', 0, 0);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(viewer.eventId).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

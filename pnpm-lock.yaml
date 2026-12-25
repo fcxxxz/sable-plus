@@ -296,6 +296,9 @@ importers:
       heic-to:
         specifier: 1.6.7
         version: 1.6.7
+      highlight.js:
+        specifier: 11.11.1
+        version: 11.11.1
       i18next:
         specifier: ^27.1.2
         version: 27.2.10(typescript@6.0.3)
@@ -4509,6 +4512,10 @@ packages:
 
   heic-to@1.6.7:
     resolution: {integrity: sha512-GCPYNl86u6eZ7mr2aa+uQB+PrQOVKSBYfH8esovr8kh2c6EYQSDYIJ6uhXSmM2hPC8PdBVJ/Trn0jnfM9H9gvg==}
+
+  highlight.js@11.11.1:
+    resolution: {integrity: sha512-Xwwo44whKBVCYoliBQwaPvtd/2tYFkRQtXDWj1nackaV2JPXx3L0+Jvd8/qCJ2p+ML0/XVkJ2q+Mr+UVdpJK5w==}
+    engines: {node: '>=12.0.0'}
 
   hookified@1.15.1:
     resolution: {integrity: sha512-MvG/clsADq1GPM2KGo2nyfaWVyn9naPiXrqIe4jYjXNZQt238kWyOGrsyc/DmRAQ+Re6yeo6yX/yoNCG5KAEVg==}
@@ -9999,6 +10006,8 @@ snapshots:
       function-bind: 1.1.2
 
   heic-to@1.6.7: {}
+
+  highlight.js@11.11.1: {}
 
   hookified@1.15.1: {}
 

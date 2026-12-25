@@ -73,12 +73,13 @@ test('an older button order gains the persona and format buttons at the end', ()
   ).toEqual(['emoticon', 'gif', 'sticker', 'persona', 'format']);
 });
 
-test('threads default to full conversations and keep a saved panel choice', () => {
-  expect(sanitize({}, preferences).threadPresentation).toBe('timeline');
-  expect(sanitize({ threadPresentation: 'panel' }, preferences).threadPresentation).toBe('panel');
-  expect(sanitize({ threadPresentation: 'unknown' }, preferences).threadPresentation).toBe(
+test('threads open beside the conversation unless explicitly configured otherwise', () => {
+  expect(sanitize({}, preferences).threadPresentation).toBe('panel');
+  expect(sanitize({ threadPresentation: 'timeline' }, preferences).threadPresentation).toBe(
     'timeline'
   );
+  expect(sanitize({ threadPresentation: 'panel' }, preferences).threadPresentation).toBe('panel');
+  expect(sanitize({ threadPresentation: 'unknown' }, preferences).threadPresentation).toBe('panel');
 });
 
 test('voice participants keep both displays by default and preserve a saved layout', () => {

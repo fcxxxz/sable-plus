@@ -20,6 +20,7 @@
   import MentionProfileMeta from './MentionProfileMeta.svelte';
 
   interface Props {
+    bridgeNetwork?: string;
     profile: PerMessageProfileView;
     accountId: string;
     accountName: string;
@@ -35,6 +36,7 @@
 
   let {
     profile,
+    bridgeNetwork,
     accountId,
     accountName,
     accountProfile = null,
@@ -50,7 +52,9 @@
   let ownerProfile = $derived(accountProfile?.user_id === accountId ? accountProfile : null);
   let ownerMember = $derived(member?.user_id === accountId ? member : null);
   let roleTag = $derived(
-    ownerMember && powerTags !== null ? powerTag(ownerMember.power_level, i18n.t, powerTags) : null
+    ownerMember && powerTags !== null
+      ? powerTag(ownerMember.power_level, i18n.t, powerTags, bridgeNetwork)
+      : null
   );
   let elevated = $derived(ownerMember !== null && ownerMember.power_level >= 50);
   let localTime = $derived.by(() => {

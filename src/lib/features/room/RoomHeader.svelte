@@ -4,11 +4,12 @@
   import BugIcon from 'phosphor-svelte/lib/BugIcon';
   import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
   import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircleIcon';
+  import GearIcon from 'phosphor-svelte/lib/GearIcon';
   import LockSimpleIcon from 'phosphor-svelte/lib/LockSimpleIcon';
   import LockSimpleOpenIcon from 'phosphor-svelte/lib/LockSimpleOpenIcon';
   import PhoneIcon from 'phosphor-svelte/lib/PhoneIcon';
   import SpeakerHighIcon from 'phosphor-svelte/lib/SpeakerHighIcon';
-  import UserCircleIcon from 'phosphor-svelte/lib/UserCircleIcon';
+  import UsersThreeIcon from 'phosphor-svelte/lib/UsersThreeIcon';
   import type { MemberView, PresenceView } from '#src/generated/protocol';
 
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
@@ -46,6 +47,7 @@
     onBack: () => void;
     backUnread?: number;
     onMembers: () => void;
+    onSettings?: () => void;
     onSearch: () => void;
     onTopic?: (() => void) | null;
     onHeaderClick?: () => void;
@@ -77,6 +79,7 @@
     onBack,
     backUnread = 0,
     onMembers,
+    onSettings,
     onSearch,
     onTopic = null,
     onHeaderClick,
@@ -108,7 +111,7 @@
 </script>
 
 <PanelHeader
-  class="room-header"
+  class={['room-header', { 'room-header-wide': !phone }]}
   suffixToolbarLabel={i18n.t('room.actionsLabel')}
   onMainClick={phone ? onHeaderClick : undefined}
 >
@@ -235,9 +238,14 @@
         aria-pressed={membersOpen}
         onclick={onMembers}
       >
-        <UserCircleIcon weight={membersOpen ? 'fill' : 'regular'} />
+        <UsersThreeIcon weight={membersOpen ? 'fill' : 'regular'} />
         {#if joinRequests}<span class="request-dot"></span>{/if}
       </PanelHeaderButton>
+      {#if onSettings}
+        <PanelHeaderButton label={i18n.t('room.settingsOpen')} onclick={onSettings}>
+          <GearIcon />
+        </PanelHeaderButton>
+      {/if}
       {@render menu?.()}
     {:else if showMobileActions}
       {@render actions?.()}
@@ -246,6 +254,49 @@
 </PanelHeader>
 
 <style>
+  :global(.room-header .main) {
+    min-width: 0;
+  }
+
+  :global(.room-header-wide .suffix) {
+    background: var(--surface-var-container);
+    border-radius: var(--radius);
+    gap: var(--space-050);
+    padding: var(--space-050);
+  }
+
+  :global(.room-header-wide .panel-header-button) {
+    position: relative;
+  }
+
+  :global(.room-header-wide .panel-header-button[aria-pressed='true']) {
+    background: var(--primary-container);
+    color: var(--primary-on-container);
+  }
+
+  @container (width < 39rem) {
+    :global(.room-header-wide) {
+      flex-wrap: wrap;
+      gap: var(--space-100) var(--space-200);
+      padding-block: max(var(--edge-inset-top), var(--space-100)) var(--space-100);
+    }
+
+    :global(.room-header-wide .main) {
+      min-width: min(8rem, 65%);
+    }
+
+    :global(.room-header-wide .suffix) {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      margin-inline-start: auto;
+      max-width: 100%;
+    }
+
+    .voice-faces {
+      display: none;
+    }
+  }
+
   .room-identity {
     display: grid;
     flex: 1;

@@ -31,7 +31,7 @@
 
   import { ancestorSpaceIds } from '#lib/rooms/spaces.js';
   import MemberIdentityRow from '../members/MemberIdentityRow.svelte';
-  import { FOUNDER_POWER_LEVEL } from '../members/power-tags';
+  import { bridgeRole, FOUNDER_POWER_LEVEL } from '../members/power-tags';
   import ReactionPicker from '../messages/ReactionPicker.svelte';
   import RoleTagIcon from '../members/RoleTagIcon.svelte';
   import { canSendState, effectiveLevel, permissionGroups } from './permission-groups';
@@ -216,6 +216,8 @@
   function levelLabel(level: number): string {
     const tag = tagForLevel(roleTags, level);
     if (tag) return tag.name;
+    const mapped = bridgeRole(level, room?.bridge?.network, i18n.t);
+    if (mapped) return mapped.name;
     const known = namedLevels.find((entry) => entry.level === level);
     return known ? i18n.t(known.label) : String(level);
   }
@@ -242,7 +244,7 @@
       }));
     const known = [...named, ...custom];
     if (known.some((option) => option.value === String(current))) return known;
-    return [{ value: String(current), label: String(current) }, ...known];
+    return [{ value: String(current), label: levelLabel(current) }, ...known];
   }
 
   function startEditRole(level: number): void {

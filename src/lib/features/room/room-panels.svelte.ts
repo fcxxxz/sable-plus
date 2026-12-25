@@ -1,6 +1,7 @@
 import { createContext, untrack } from 'svelte';
 
 import { readText, writeText } from '#lib/platform/local-json.js';
+import { MemberListState } from './members/member-list-state.svelte.js';
 
 const membersStorageKey = 'sable-members-open';
 let desktopMembersPreferred = readText(membersStorageKey) !== 'false';
@@ -20,9 +21,23 @@ export type SidePanel =
   | 'widgets';
 
 export class RoomPanels {
+  readonly memberList = new MemberListState();
+  #desktop: boolean | undefined;
+  #membersDismissed = false;
   threadRootId = $state<string | null>(null);
   side = $state<SidePanel | null>(desktopMembersPreferred ? 'desktopMembers' : null);
   swapped = $state(false);
+
+  syncLayout(desktop: boolean): void {
+    if (this.#desktop === desktop) return;
+    // A saved desktop preference should never force a dialog on initial mobile load.
+    if (!desktop && this.desktopMembersOpen) {
+      this.side = this.#desktop && this.threadRootId === null ? 'members' : null;
+    } else if (desktop && this.membersOpen) {
+      this.side = 'desktopMembers';
+    }
+    this.#desktop = desktop;
+  }
 
   #show(panel: SidePanel | null): void {
     this.swapped = this.side !== null && panel !== null && this.side !== panel;
@@ -35,7 +50,11 @@ export class RoomPanels {
   }
 
   #home(closing: SidePanel): SidePanel | null {
-    return closing !== 'desktopMembers' && closing !== 'members' && desktopMembersPreferred
+    return this.#desktop !== false &&
+      !this.#membersDismissed &&
+      closing !== 'desktopMembers' &&
+      closing !== 'members' &&
+      desktopMembersPreferred
       ? 'desktopMembers'
       : null;
   }
@@ -91,6 +110,8 @@ export class RoomPanels {
 
   /** Called from a room-change effect, which must not come to depend on the open panel. */
   reset(): void {
+    this.#membersDismissed = false;
+    this.memberList.resetFilter();
     this.threadRootId = null;
     const side = untrack(() => this.side);
     if (side !== 'members' && side !== 'desktopMembers' && side !== 'widgets') {
@@ -112,8 +133,8 @@ export class RoomPanels {
   }
 
   #toggle(panel: SidePanel): boolean {
-    const open = this.side !== panel;
     const leavingThread = this.threadRootId !== null;
+    const open = leavingThread || this.side !== panel;
     this.threadRootId = null;
     this.#show(open ? panel : this.#home(panel));
     if (open && leavingThread) this.swapped = true;
@@ -142,12 +163,14 @@ export class RoomPanels {
 
   toggleMembers(desktop: boolean): boolean {
     const open = this.#toggle(desktop ? 'desktopMembers' : 'members');
+    this.#membersDismissed = !open;
     if (desktop) preferDesktopMembers(open);
     return open;
   }
 
   closeMembers(desktop: boolean): void {
     this.#set(desktop ? 'desktopMembers' : 'members', false);
+    this.#membersDismissed = true;
     if (desktop) preferDesktopMembers(false);
   }
 }

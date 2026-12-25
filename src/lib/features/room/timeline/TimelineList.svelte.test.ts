@@ -32,7 +32,11 @@ vi.mock('#lib/rooms/room-list.svelte.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('#lib/rooms/room-list.svelte.js')>();
   return {
     ...actual,
-    useRoomList: () => ({ rooms: roomListRooms.rooms, roomSpaces: () => null }),
+    useRoomList: () => ({
+      rooms: roomListRooms.rooms,
+      byId: (id: string) => roomListRooms.rooms.find((room) => room.room_id === id),
+      roomSpaces: () => null,
+    }),
   };
 });
 vi.mock('#lib/personas/personas.svelte.js', () => ({
@@ -3706,6 +3710,8 @@ test('batch copy, bookmark/unbookmark, and forward operate chronologically', asy
   await userEvent.click(screen.getByRole('button', { name: 'Forward 2 messages' }));
   await screen.findByRole('dialog', { name: 'Forward 2 messages to' });
   await userEvent.click(screen.getByRole('checkbox', { name: /Target Room/ }));
+  expect(screen.getByRole('button', { name: 'Forward' })).toBeDisabled();
+  await userEvent.click(screen.getByLabelText('Forward anyway'));
   await userEvent.click(screen.getByRole('button', { name: 'Forward' }));
   await flushed();
   expect(forward).toHaveBeenCalledTimes(2);

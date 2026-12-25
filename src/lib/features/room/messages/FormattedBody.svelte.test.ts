@@ -1085,3 +1085,21 @@ test('Matrix URI callbacks retain actions, routing and encoded IDs on the anchor
     'matrix:roomid/a%2Fb?via=example.org&action=join#reserved'
   );
 });
+
+test('a plain Matrix inline photo opens the original using click and keyboard, while hidden photos stay hidden', async () => {
+  const { mediaViewerState } = await import('#lib/ui/media/media-viewer-state.svelte.js');
+  const open = vi.spyOn(mediaViewerState, 'openStandalone').mockImplementation(() => {});
+  core.fetchMedia.mockResolvedValue(new Uint8Array([1]));
+  render(FormattedBody, { html: '<img src="mxc://example.org/photo01" alt="photo.png">' });
+  await tick();
+  const image = screen.getByRole('img', { name: 'photo.png' });
+  await user.click(image);
+  expect(open).toHaveBeenCalledWith('mxc://example.org/photo01', 'photo.png');
+  const control = screen.getByRole('button', { name: 'Open photo.png' });
+  control.focus();
+  await user.keyboard('{Enter}');
+  expect(open).toHaveBeenCalledTimes(2);
+  await user.click(screen.getByRole('button', { name: 'Hide image' }));
+  await fireEvent.click(image);
+  expect(open).toHaveBeenCalledTimes(2);
+});

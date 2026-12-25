@@ -21,7 +21,7 @@ accepts the same settings except those marked deployment only.
 ## Timeline
 
 - `layout` (Layout): One of `modern`, `compact`, `bubble`. Default `modern`.
-- `threadPresentation` (Threads and discussions): One of `timeline`, `panel`. Default `timeline`.
+- `threadPresentation` (Threads and discussions): One of `timeline`, `panel`. Default `panel`.
 - `alignOwnMessages` (Right-align own messages): `true` or `false`. Default `true`.
 - `avatarsInMessageHeaders` (Display avatars in message headers): `true` or `false`. Default `true`.
 - `messageSpacing` (Message spacing): One of `none`, `compact`, `cozy`, `roomy`. Default `cozy`.
@@ -259,6 +259,7 @@ accepts the same settings except those marked deployment only.
 - `inputMode` (Input mode): One of `auto`, `touch`, `mouse`. Default `auto`. Deployment only.
 - `launchAtLogin` (Open {{appName}} when you sign in): `true` or `false`. Default `false`. Deployment only.
 - `startMinimized` (Start hidden): `true` or `false`. Default `false`. Deployment only.
+- `windowHotkey` (Global window shortcut): `true` or `false`. Default `true`. Deployment only.
 
 ## Account
 

@@ -154,6 +154,7 @@ contextBridge.exposeInMainWorld('sableElectron', {
     ipcRenderer.invoke('sable-read-theme-file', path, since) as Promise<ThemeFileSnapshot | null>,
   saveFile: (request: SaveFileRequest) =>
     ipcRenderer.invoke('sable-save-file', request) as Promise<{ path: string } | null>,
+  openImage: (bytes: Uint8Array) => ipcRenderer.invoke('sable-open-image', bytes) as Promise<void>,
   shareFile: (request: PickedFile) =>
     ipcRenderer.invoke('sable-share-file', request) as Promise<void>,
   openAppLink: (url: string) => ipcRenderer.invoke('sable-open-app-link', url) as Promise<void>,

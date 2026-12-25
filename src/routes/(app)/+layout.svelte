@@ -1359,7 +1359,7 @@
 
 {#if core.status === 'ready'}
   {#key core.accountRevision}
-    <a class="skip-link" href="#main-content">Skip to main content</a>
+    <a class="skip-link" href="#main-content">{i18n.t('nav.skipToContent')}</a>
     <AppShell>
       {#if !previousAccountRoute}
         {@render children()}

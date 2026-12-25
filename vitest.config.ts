@@ -77,6 +77,28 @@ const HAPPY_DOM_TESTS = [
 export default mergeConfig(
   viteConfig,
   defineConfig({
+    plugins: [
+      // core.worker.test.ts supplies its own mock of the browser-only WASM module.
+      // A desktop build has no browser artifacts for Vite to resolve before vi.mock runs.
+      process.env.SABLE_DESKTOP_ONLY === '1' && {
+        name: 'desktop-test-browser-imports',
+        enforce: 'pre' as const,
+        resolveId(id: string) {
+          const name = id.split('/').at(-1);
+          if (
+            ['sable_wasm.js', 'sable_wasm_build_id.js', 'sable_wasm_bg.wasm?url'].includes(
+              name ?? ''
+            )
+          )
+            return '\0web-test/' + name;
+        },
+        load(id: string) {
+          if (!id.startsWith('\0web-test/')) return;
+          if (id.endsWith('?url')) return "export default '/sable_wasm_bg.wasm';";
+          return "throw Error('Browser WASM requires a web build or a test mock.');";
+        },
+      },
+    ],
     resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
     test: {
       maxWorkers: 4,

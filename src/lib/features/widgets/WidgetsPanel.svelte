@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { clamp } from '#lib/clamp.js';
+  import { roomPanelSize } from '../room/room-panel-size.svelte.js';
   import { panelIn, panelOut, usePanelStage } from '#lib/ui/motion.js';
   import ArrowLeftIcon from 'phosphor-svelte/lib/ArrowLeftIcon';
   import XIcon from 'phosphor-svelte/lib/XIcon';
 
   import { i18n } from '#lib/i18n.js';
-  import { readText, writeText } from '#lib/platform/local-json.js';
+  import { remFromPixels } from '#lib/ui/panel-width.svelte.js';
   import PanelHeader from '#lib/ui/primitives/PanelHeader.svelte';
   import PanelHeaderButton from '#lib/ui/primitives/PanelHeaderButton.svelte';
   import ResizeHandle from '#lib/ui/primitives/ResizeHandle.svelte';
@@ -16,6 +16,7 @@
   import WidgetView from './WidgetView.svelte';
 
   interface Props {
+    activeId?: string | null;
     roomId: string;
     widgets: readonly RoomWidget[];
     userId: string;
@@ -29,6 +30,7 @@
   }
 
   let {
+    activeId = $bindable(null),
     roomId,
     widgets,
     userId,
@@ -42,22 +44,7 @@
   }: Props = $props();
   const stage = usePanelStage();
 
-  const WIDTH_STORAGE_KEY = 'sable-widgets-panel-width';
-  const MIN_WIDTH = 18;
-  const MAX_WIDTH = 48;
-  const WIDTH_STEP = 1;
-
-  const storedWidth = Number.parseFloat(readText(WIDTH_STORAGE_KEY) ?? '');
-  let width = $state(Number.isFinite(storedWidth) ? clampWidth(storedWidth) : 22);
-  let activeId = $state<string | null>(null);
-
-  function clampWidth(next: number): number {
-    return clamp(next, MIN_WIDTH, MAX_WIDTH);
-  }
-
-  function remFromPixels(pixels: number): number {
-    return pixels / Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-  }
+  const size = roomPanelSize('sable-widgets-panel-width', 'rem', 22, 18, 48);
 
   let activeWidget = $derived(widgets.find((widget) => widget.id === activeId) ?? null);
   let vars = $derived<WidgetTemplateVars>({ roomId, userId, displayName, avatarUrl });
@@ -75,19 +62,21 @@
   class={['widgets-panel', { modal }]}
   aria-label={i18n.t('widgets.label')}
   data-focus-region="panel"
-  style:width={modal ? null : `${width}rem`}
+  style:width={modal ? null : `${size.width}rem`}
 >
   {#if !modal}
     <ResizeHandle
-      value={width}
-      min={MIN_WIDTH}
-      max={MAX_WIDTH}
+      value={size.width}
+      min={size.min}
+      max={size.max}
       label={i18n.t('widgets.resize')}
       grow="left"
-      step={WIDTH_STEP}
+      step={1}
+      shiftStep={4}
+      homeEnd
       fromPixels={remFromPixels}
-      onResize={(next) => (width = clampWidth(next))}
-      onCommit={() => writeText(WIDTH_STORAGE_KEY, String(width))}
+      onResize={size.resize}
+      onCommit={size.commit}
     />
   {/if}
 

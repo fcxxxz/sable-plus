@@ -13,6 +13,7 @@
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
 
   import { findMember, useSenderColors } from './members.js';
+  import { FOUNDER_POWER_LEVEL } from './power-tags.js';
   import SenderName from './SenderName.svelte';
   import type { PowerLevelTag } from '../settings/power-level-tags.js';
 
@@ -22,6 +23,8 @@
     class?: ClassValue;
     onProfile?: (userId: string, anchor: HTMLElement) => void;
     showStatus?: boolean;
+    showMatrixId?: boolean;
+    showRole?: boolean;
     powerTag?: PowerLevelTag | null;
     trailing?: Snippet;
     secondary?: Snippet;
@@ -33,6 +36,8 @@
     class: className = '',
     onProfile,
     showStatus = false,
+    showMatrixId = false,
+    showRole = false,
     powerTag = null,
     trailing,
     secondary,
@@ -44,11 +49,29 @@
   const profile = new UserProfile(core, () => userId);
   let member = $derived(findMember(members, userId));
   let shown = $derived(member ?? profile.current);
-  let displayName = $derived(shown?.display_name ?? userId);
+  let displayName = $derived(shown?.display_name?.trim() || userId);
   let avatarUrl = $derived(shown?.avatar_url ?? null);
   let colors = $derived(senderColors(userId, profile.current, { roleColor: powerTag?.color }));
-  let profileLabel = $derived(i18n.t('timeline.senderProfile', { name: displayName }));
   let presence = $derived(presenceStore.peek(userId));
+  let presenceLabel = $derived(
+    presence ? i18n.t(`presence.${presence.presence}`) : i18n.t('presence.unknown')
+  );
+  let role = $derived(showRole && powerTag ? powerTag.name : null);
+  let roleLabel = $derived(
+    role && member && member.power_level !== FOUNDER_POWER_LEVEL
+      ? `${role} · ${i18n.t('room.permRoleLevel')} ${member.power_level}`
+      : role
+  );
+  let profileLabel = $derived(
+    [
+      i18n.t('timeline.senderProfile', { name: displayName }),
+      showStatus && userId !== displayName && userId,
+      roleLabel,
+      showStatus && presenceLabel,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  );
   let userStatus = $derived(showStatus ? resolveUserStatus(profile.current, presence) : null);
 
   function openProfile(event: MouseEvent & { currentTarget: HTMLButtonElement }): void {
@@ -66,18 +89,35 @@
       decorative
       initialsAsDecoration
     />
-    {#if presence && presence.presence !== 'offline'}
-      <PresenceDot
-        presence={presence.presence}
-        label={i18n.t(`presence.${presence.presence}`)}
-        class="member-identity-presence"
-        size="medium"
-      />
+    {#if showStatus || (presence && presence.presence !== 'offline')}
+      <Tooltip label={presenceLabel}>
+        {#snippet trigger({ props })}
+          <span {...props} class="member-identity-presence">
+            {#if presence}
+              <PresenceDot presence={presence.presence} label={presenceLabel} size="medium" />
+            {:else}
+              <span class="unknown-presence" role="img" aria-label={presenceLabel}>?</span>
+            {/if}
+          </span>
+        {/snippet}
+      </Tooltip>
     {/if}
   </span>
   <div class="member-identity-main">
     <span class="member-identity-text">
-      <SenderName {displayName} {colors} nameClass="member-name" compact />
+      <span class={['member-heading', { 'id-only': showMatrixId && displayName === userId }]}>
+        <SenderName {displayName} {colors} nameClass="member-name" compact />
+        {#if role && roleLabel}
+          <Tooltip label={roleLabel}>
+            {#snippet trigger({ props })}
+              <bdi {...props} class="member-role">{role}</bdi>
+            {/snippet}
+          </Tooltip>
+        {/if}
+      </span>
+      {#if showMatrixId && displayName !== userId}
+        <bdi class="matrix-id" dir="ltr">{userId}</bdi>
+      {/if}
       {@render secondary?.()}
       {#if userStatus}
         {@const statusLabel = [userStatus?.emoji, userStatus?.text].filter(Boolean).join(' ')}
@@ -153,10 +193,58 @@
     position: relative;
   }
 
-  .member-identity-avatar :global(.member-identity-presence) {
+  .member-identity-presence {
+    display: inline-flex;
     inset-inline-end: -0.125rem;
     bottom: -0.125rem;
     position: absolute;
+  }
+
+  .unknown-presence {
+    background: var(--bg-container);
+    border: var(--border-width) dashed currentColor;
+    border-radius: 50%;
+    color: var(--surface-var-on-container);
+    display: grid;
+    font-size: 0.625rem;
+    font-weight: var(--font-weight-bold);
+    height: 0.875rem;
+    line-height: 1;
+    place-items: center;
+    width: 0.875rem;
+  }
+
+  .member-heading {
+    align-items: center;
+    display: flex;
+    gap: var(--space-150);
+    min-width: 0;
+  }
+
+  .member-role {
+    background: var(--primary-container);
+    border-radius: var(--radius-pill);
+    color: var(--primary-on-container);
+    flex: none;
+    font-size: var(--font-size-small);
+    max-width: 48%;
+    overflow: hidden;
+    padding: 0 var(--space-150);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .matrix-id {
+    color: var(--surface-var-on-container);
+    font-size: var(--font-size-small);
+    line-height: var(--line-height-small);
+    overflow-wrap: anywhere;
+  }
+
+  .id-only :global(.member-name) {
+    max-width: none;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 
   .member-identity-main {

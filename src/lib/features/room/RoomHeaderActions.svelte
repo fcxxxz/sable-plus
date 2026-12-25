@@ -1,5 +1,5 @@
 <script lang="ts">
-  import TrayIcon from 'phosphor-svelte/lib/TrayIcon';
+  import BellIcon from 'phosphor-svelte/lib/BellIcon';
   import YarnIcon from 'phosphor-svelte/lib/YarnIcon';
   import ImagesIcon from 'phosphor-svelte/lib/ImagesIcon';
   import GridFourIcon from 'phosphor-svelte/lib/GridFourIcon';
@@ -51,7 +51,7 @@
       aria-pressed={panels.notificationsOpen}
       onclick={() => panels.toggleNotifications()}
     >
-      <TrayIcon weight={panels.notificationsOpen ? 'fill' : 'regular'} />
+      <BellIcon weight={panels.notificationsOpen ? 'fill' : 'regular'} />
     </PanelHeaderButton>
   {/if}
   {#if !threadsOnly && desktop}

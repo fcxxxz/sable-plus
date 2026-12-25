@@ -1,5 +1,7 @@
 // Keep callback schemes aligned with the builder configs and nativeRedirectUri.
 export function deepLinkSchemes(identifier: string): string[] {
+  if (identifier.startsWith('local.sable.plus'))
+    return [identifier, 'sable', 'matrix', 'moe.sable.app'];
   return identifier === 'moe.sable.client' || identifier === 'moe.sable.client.sandboxed'
     ? ['moe.sable.app', 'sable', 'matrix']
     : ['moe.sable.next', 'matrix'];

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack, type Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import XIcon from 'phosphor-svelte/lib/XIcon';
 
   import DialogFrame from '#lib/ui/primitives/DialogFrame.svelte';
@@ -7,7 +7,8 @@
   import PanelHeaderButton from '#lib/ui/primitives/PanelHeaderButton.svelte';
   import PanelBody from '#lib/ui/primitives/PanelBody.svelte';
   import ResizeHandle from '#lib/ui/primitives/ResizeHandle.svelte';
-  import { PanelWidth, remFromPixels } from '#lib/ui/panel-width.svelte.js';
+  import { remFromPixels } from '#lib/ui/panel-width.svelte.js';
+  import { roomPanelSize } from './room-panel-size.svelte.js';
   import { panelIn, panelOut, usePanelStage } from '#lib/ui/motion.js';
 
   interface Props {
@@ -37,8 +38,7 @@
   }: Props = $props();
   const stage = usePanelStage();
 
-  const panelWidth = untrack(() => new PanelWidth(widthKey, width, 16, 40));
-  onMount(() => panelWidth.restore());
+  const panelWidth = untrack(() => roomPanelSize(widthKey, 'rem', width, 16, 40));
 </script>
 
 {#snippet body()}
@@ -64,6 +64,8 @@
         label={resizeLabel}
         grow="left"
         step={1}
+        shiftStep={4}
+        homeEnd
         fromPixels={remFromPixels}
         onResize={(next) => panelWidth.resize(next)}
         onCommit={() => panelWidth.commit()}
@@ -89,6 +91,7 @@
       if (!open) onClose();
     }}
     variant="drawer"
+    contentClass="room-panel-drawer"
     label={title}
   >
     {@render body()}
@@ -98,6 +101,10 @@
 {/if}
 
 <style>
+  :global(.dialog-content-drawer.room-panel-drawer) {
+    width: min(26rem, 92vw);
+  }
+
   .side-panel {
     --ghost-hover: var(--bg-container-hover);
     --ghost-active: var(--bg-container-active);

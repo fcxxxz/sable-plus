@@ -13,6 +13,7 @@ test('a partial file preserves valid settings and supplies defaults', () => {
     customTitleBar: process.platform === 'win32',
     launchAtLogin: false,
     startMinimized: false,
+    windowHotkey: true,
   });
 });
 

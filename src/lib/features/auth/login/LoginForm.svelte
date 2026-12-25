@@ -100,7 +100,9 @@
   let hasLoginAction = $derived(loginFlows === null || preferredLoginMethod !== null);
   let userServerError = $state<string | null>(null);
   let declinedServer: string | null = null;
-  let usernameServer = $derived(followUserServer ? userIdServer(username) : null);
+  // A provider URL may be delegated, with a different domain, port or path from the MXID.
+  let manualProvider = $state(false);
+  let usernameServer = $derived(followUserServer && !manualProvider ? userIdServer(username) : null);
   let statusError = $derived(
     userServerError ??
       (!isPasswordLoginVisible && (fieldError || loginError || core.status === 'error')
@@ -179,11 +181,13 @@
       disabled={isAuthenticating}
       required
       ariaInvalid={invalidField === 'homeserver'}
-      oninput={() => {
+      oninput={(event) => {
+        manualProvider = event.currentTarget.value.trim() !== '';
         userServerError = null;
         onClearHomeserverValidation();
       }}
       onvaluechange={(selectedHomeserver: string) => {
+        manualProvider = true;
         homeserver = selectedHomeserver;
         userServerError = null;
         onClearHomeserverValidation();

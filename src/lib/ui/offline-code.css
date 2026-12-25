@@ -1,0 +1,52 @@
+.hljs-comment,
+.hljs-quote {
+  color: #516377;
+  font-style: italic;
+}
+:root.dark :is(.hljs-comment, .hljs-quote) {
+  color: #a0aabc;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-meta,
+.hljs-doctag {
+  color: #98344e;
+}
+:root.dark :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta, .hljs-doctag) {
+  color: #ff95ad;
+}
+.hljs-title,
+.hljs-name,
+.hljs-built_in,
+.hljs-type {
+  color: #6941ad;
+}
+:root.dark :is(.hljs-title, .hljs-name, .hljs-built_in, .hljs-type) {
+  color: #c7a4ff;
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+  color: #13684d;
+}
+:root.dark :is(.hljs-string, .hljs-regexp, .hljs-addition) {
+  color: #94deb6;
+}
+.hljs-number,
+.hljs-literal,
+.hljs-attr,
+.hljs-attribute,
+.hljs-symbol {
+  color: #155fb2;
+}
+:root.dark :is(.hljs-number, .hljs-literal, .hljs-attr, .hljs-attribute, .hljs-symbol) {
+  color: #8acbff;
+}
+.hljs-params,
+.hljs-variable,
+.hljs-deletion {
+  color: #97500e;
+}
+:root.dark :is(.hljs-params, .hljs-variable, .hljs-deletion) {
+  color: #ffc579;
+}

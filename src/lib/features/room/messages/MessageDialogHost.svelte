@@ -185,6 +185,8 @@
     <StealEmotesDialog bind:open={() => true, setOpen} candidates={emoteCandidates(item.content)} />
   {:else if entry.kind === 'forward'}
     <MessageForwardDialog
+      {roomId}
+      preview={replyPreviewBody(item.content).slice(0, 240)}
       bind:open={() => true, setOpen}
       metadataLocked={item.forwarded != null}
       onForward={(toRoomIds, includeMetadata) => forward(item, toRoomIds, includeMetadata)}

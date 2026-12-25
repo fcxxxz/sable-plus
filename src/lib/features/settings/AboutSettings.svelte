@@ -149,7 +149,9 @@
           {/snippet}
         </Tooltip>
       </div>
-      {#if appName() !== DEFAULT_APP_NAME}
+      {#if import.meta.env.VITE_SABLE_PLUS === '1'}
+        <p>{i18n.t('settings.plusEdition')}</p>
+      {:else if appName() !== DEFAULT_APP_NAME}
         <p>{i18n.t('settings.aboutPoweredBy')}</p>
       {/if}
       <p>{i18n.t('settings.aboutTagline')} 🇵🇸 🇺🇦 🏳️‍⚧️</p>

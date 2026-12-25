@@ -34,6 +34,7 @@
   import { toasts } from '#lib/ui/toasts.svelte.js';
 
   import DeleteMessageDialog from './DeleteMessageDialog.svelte';
+  import { replyPreviewBody } from './reply-preview';
   import MessageForwardDialog from './MessageForwardDialog.svelte';
   import MessageReportDialog from './MessageReportDialog.svelte';
   import MessageReproxyDialog from './MessageReproxyDialog.svelte';
@@ -519,6 +520,11 @@
 
 {#if forwardOpen}
   <MessageForwardDialog
+    {roomId}
+    preview={caps.forwardable
+      .slice(0, 3)
+      .map((item) => replyPreviewBody(item.content).slice(0, 80))
+      .join(' · ')}
     bind:open={forwardOpen}
     title={i18n.t('timeline.batchForwardTitle', { count: caps.forwardable.length })}
     metadataLocked={caps.forwardable.some((item) => item.forwarded != null)}
