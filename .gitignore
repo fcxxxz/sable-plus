@@ -78,3 +78,18 @@ packaging/flatpak/moe.sable.client.yml
 # cargo-mutants output
 mutants.out/
 mutants.out.old/
+
+# Private desktop build inputs and local Matrix profiles
+.env.*
+!.env.example
+!.env.*.example
+/.desktop-cache/
+/local.sable.plus*/
+/electron/local.sable.plus*/
+*.p12
+*.pfx
+*.mobileprovision
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm

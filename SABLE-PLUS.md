@@ -6,9 +6,8 @@ is independent of SableClient. See LICENSE (AGPL-3.0-or-later), LICENSE.sound,
 TRADEMARKS.md, and the highlight.js BSD license included under licenses.
 
 Upstream source is at https://git.sable.moe/SableClient/sable-next under tag
-v26.12.3. The matching modified source is distributed alongside these builds
-as Sable-Plus-26.12.3-source.tar.gz. Provide that archive with copies of the
-application. Links to Sable inside the application refer to upstream services.
+v26.12.3. The fork is maintained at https://github.com/fcxxxz/sable-plus. Distribute
+the matching source archive with copies of the application. Links to Sable inside the application refer to upstream services.
 
 ## Desktop changes
 
@@ -33,20 +32,30 @@ Windows bring the main window to the front, restore it when minimized, or hide
 it when focused. Change the switch under Settings → Desktop → Window. The
 shortcut is registered by the app itself and released when it quits.
 
-## Build from the source archive
+## Build from a checkout or the matching source archive
 
-Use Node 26 and pnpm 12.26.0 on macOS arm64. The archive includes the 26.12.3
+Use Node 26 and pnpm 12.26.0 on macOS arm64. The repository includes the 26.12.3
 model bindings and binary. To generate them again from the matching Mac release,
 use the optional model.mjs command below. The script verifies the exact model,
 JavaScript and service-worker hashes, and compares export arities with Rust.
 For a fresh source build of the WASM packages see scripts/build/build-wasm.mjs
 and the toolchain in rust-toolchain.toml.
 
-Prepare a cache directory containing electron-v45.6.1-darwin-arm64.zip and
-electron-v45.6.1-win32-x64.zip from the Electron release. Copy sable_node.node
-and sable_audiofox.node from resources/app.asar.unpacked/dist of the matching
-Sable 26.12.3 Mac arm64 and Windows x64 packages into native/mac and
-native/windows under that directory. package.mjs checks all six SHA-256 digests.
+For each target platform, download the matching ZIP from [Electron 45.6.1](https://github.com/electron/electron/releases/tag/v45.6.1). Extract the two native modules from the matching [Sable 26.12.3 desktop package](https://git.sable.moe/SableClient/sable-next/releases/tag/v26.12.3). They are under `Contents/Resources/app.asar.unpacked/dist` on macOS or `resources/app.asar.unpacked/dist` on Windows. The packaging script verifies all three SHA-256 digests for the selected platform. Only the files for your chosen platform are required.
+
+```text
+.desktop-cache/
+├── electron-v45.6.1-darwin-arm64.zip
+├── electron-v45.6.1-win32-x64.zip
+└── native/
+    ├── mac/
+    │   ├── sable_node.node
+    │   └── sable_audiofox.node
+    └── windows/
+        ├── sable_node.node
+        └── sable_audiofox.node
+```
+
 The normal electron/build.mjs Cargo build remains available without the
 SABLE_PREBUILT_DIR variable for developers rebuilding native code.
 
@@ -60,8 +69,8 @@ export VITE_APP_VERSION=26.12.3 VITE_SENTRY_DSN="" SENTRY_AUTH_TOKEN=""
 node_modules/.bin/vitest run --project node --project happy-dom --testTimeout=20000
 node_modules/.bin/svelte-check --tsconfig ./tsconfig.desktop.json
 VITE_SABLE_PLUS=1 node_modules/.bin/vite build
-node scripts/desktop-fork/package.mjs mac /path/to/cache
-node scripts/desktop-fork/package.mjs windows /path/to/cache
+node scripts/desktop-fork/package.mjs mac .desktop-cache
+node scripts/desktop-fork/package.mjs windows .desktop-cache
 ```
 
 Package in sequence since the two native builds share electron/dist. Output
