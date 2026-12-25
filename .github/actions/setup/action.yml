@@ -1,0 +1,122 @@
+name: Setup App
+description: Installs the Sable web toolchain and optionally builds the app.
+
+inputs:
+  build:
+    description: Whether to build the WASM bindings and the static web app.
+    required: false
+    default: 'false'
+  rust:
+    description: Whether the job compiles Rust of its own.
+    required: false
+    default: 'false'
+  rust-cache-key:
+    description: rust-cache's shared-key.
+    required: false
+    default: 'wasm'
+  install-mise-tools:
+    description: Whether to install tools declared in .mise/config.toml.
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Set up pnpm
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+    - name: Set up Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 26.14.0
+        cache: pnpm
+
+    - name: Set up mise
+      uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      with:
+        version: '2026.12.2'
+        cache: true
+        env: false
+        install: ${{ inputs.install-mise-tools }}
+
+    # Xcode drops CI and MISE_TRUSTED_CONFIG_PATHS from run-script build phases
+    # while keeping PATH, so mise stops auto-trusting the config there. Only
+    # trusting on disk survives that.
+    - name: Trust project mise configuration
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: mise settings set trusted_config_paths "$GITHUB_WORKSPACE"
+
+    # The bindings are a pure function of the Rust sources and the pinned
+    # toolchain, so every job that builds shares one entry and only the first
+    # miss compiles.
+    - name: Restore WASM bindings
+      id: wasm
+      if: ${{ inputs.build == 'true' }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: src/generated/wasm
+        key: wasm-${{ runner.os }}-${{ hashFiles('crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', '.mise/config.toml', 'scripts/build/build-wasm.mjs') }}
+
+    - name: Set up Rust
+      if: ${{ inputs.rust == 'true' || (inputs.build == 'true' && steps.wasm.outputs.cache-hit != 'true') }}
+      uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      with:
+        toolchain: 1.100.1
+        targets: wasm32-unknown-unknown
+
+    - name: Cache Rust artifacts
+      if: ${{ inputs.rust == 'true' || (inputs.build == 'true' && steps.wasm.outputs.cache-hit != 'true') }}
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: ${{ inputs.rust-cache-key }}
+        cache-on-failure: true
+
+    - name: Install JavaScript dependencies
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: pnpm install --frozen-lockfile
+
+    - name: Install the WASM C toolchain
+      if: ${{ inputs.build == 'true' && steps.wasm.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: |
+        SUDO=$([ "$(id -u)" -eq 0 ] || echo sudo)
+        $SUDO apt-get update
+        $SUDO apt-get install --no-install-recommends -y clang llvm
+
+    - name: Build the WASM bindings
+      if: ${{ inputs.build == 'true' && steps.wasm.outputs.cache-hit != 'true' }}
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: pnpm wasm:build
+
+    - name: Validate error reporting build configuration
+      if: ${{ inputs.build == 'true' }}
+      shell: bash
+      run: |
+        if [ -z "${VITE_SENTRY_DSN:-}" ]; then
+          exit 0
+        fi
+        : "${SENTRY_AUTH_TOKEN:?SENTRY_AUTH_TOKEN is required when VITE_SENTRY_DSN is set}"
+        : "${SENTRY_ORG:?SENTRY_ORG is required when VITE_SENTRY_DSN is set}"
+        : "${SENTRY_PROJECT:?SENTRY_PROJECT is required when VITE_SENTRY_DSN is set}"
+        : "${VITE_APP_VERSION:?VITE_APP_VERSION is required when VITE_SENTRY_DSN is set}"
+
+    # `vite build` rather than `pnpm build`, whose prebuild hook would recompile
+    # the bindings the cache just restored.
+    - name: Build app
+      if: ${{ inputs.build == 'true' }}
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: pnpm exec vite build
+
+    - name: Upload source maps
+      if: ${{ inputs.build == 'true' }}
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        node scripts/ci/upload-sentry-sourcemaps.mjs dist
+        if [ -n "${VITE_SENTRY_DSN:-}" ]; then
+          pnpm exec sentry-cli debug-files upload src/generated/wasm/debug
+        fi

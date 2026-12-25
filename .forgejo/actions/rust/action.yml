@@ -1,0 +1,85 @@
+name: Setup Rust
+description: Installs the pinned Rust toolchain, its cache and the system
+  libraries the workspace links against.
+
+inputs:
+  components:
+    description: Extra rustup components, comma-separated.
+    required: false
+    default: ''
+  targets:
+    description: Extra rustup targets, comma-separated.
+    required: false
+    default: ''
+  tauri-dependencies:
+    description: Whether the job compiles the app crate, which links webkit2gtk.
+    required: false
+    default: 'false'
+  mise:
+    description: Whether the job needs the tools declared in .mise/config.toml.
+    required: false
+    default: 'false'
+  cache-key:
+    description: rust-cache's shared-key, one per dependency tree.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Rust
+      uses: https://github.com/dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      with:
+        toolchain: 1.100.1
+        components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}
+
+    - name: Install sccache
+      uses: https://github.com/taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      with:
+        tool: sccache@0.18.0
+
+    - name: Cache Rust artifacts
+      uses: https://github.com/Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: ${{ inputs.cache-key }}
+        cache-on-failure: true
+        cache-targets: ${{ env.RUSTC_WRAPPER == '' }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+
+    - name: Set up mise
+      if: ${{ inputs.mise == 'true' }}
+      uses: https://github.com/jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      with:
+        version: '2026.12.2'
+        github_token: ''
+        cache: true
+        env: false
+
+    - name: Trust project mise configuration
+      if: ${{ inputs.mise == 'true' }}
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: mise settings set trusted_config_paths "$GITHUB_WORKSPACE"
+
+    # tauri-runtime depends on webkit2gtk on Linux whatever the runtime, so the
+    # headers stay even though nothing renders through it.
+    - name: Install Linux Tauri dependencies
+      if: ${{ inputs.tauri-dependencies == 'true' }}
+      shell: bash
+      run: |
+        SUDO=$([ "$(id -u)" -eq 0 ] || echo sudo)
+        $SUDO apt-get update
+        $SUDO apt-get install --no-install-recommends -y \
+          build-essential \
+          curl \
+          file \
+          libayatana-appindicator3-dev \
+          libclang-dev \
+          libpipewire-0.3-dev \
+          libssl-dev \
+          libwebkit2gtk-4.1-dev \
+          libxdo-dev \
+          librsvg2-dev \
+          patchelf \
+          wget

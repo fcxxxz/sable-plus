@@ -1,0 +1,277 @@
+name: Rust quality checks
+
+on:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'src-tauri/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/generated/**'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - '.clippy.toml'
+      - '.forgejo/workflows/rust-quality.yml'
+      - '.mise/config.toml'
+      - '.forgejo/actions/rust/**'
+      - '.forgejo/webdriver.json'
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'src-tauri/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/generated/**'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - '.clippy.toml'
+      - '.forgejo/workflows/rust-quality.yml'
+      - '.mise/config.toml'
+      - '.forgejo/actions/rust/**'
+      - '.forgejo/webdriver.json'
+
+concurrency:
+  group: rust-quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MISE_GITHUB_TOKEN: ${{ secrets.MISE_GITHUB_TOKEN }}
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  SCCACHE_BUCKET: ow-oops-sccache
+  SCCACHE_S3_KEY_PREFIX: sable-next
+  SCCACHE_ENDPOINT: https://s3.gra.io.cloud.ovh.net
+  SCCACHE_REGION: gra
+  SCCACHE_S3_USE_SSL: 'true'
+
+jobs:
+  # Grouped by dependency tree, not by command: the workspace at --all-features
+  # and the app crate share almost no compiled artifacts, so a job spanning both
+  # builds two trees and pays for each again in every other such job.
+  workspace:
+    name: Workspace
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUSTC_WRAPPER: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID != '' && 'sccache' || '' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
+    steps:
+      - name: Check out repository
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Rust workspace
+        uses: ./.forgejo/actions/rust
+        with:
+          components: clippy
+          tauri-dependencies: 'true'
+          cache-key: workspace
+
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --exclude app --all-targets --all-features -- -D warnings
+
+      - name: Install cargo-nextest
+        uses: https://github.com/taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.146
+
+      - name: Run tests
+        run: cargo nextest run --locked --workspace --exclude app --all-features
+
+      - name: Check generated bindings are current
+        run: cargo run --locked -p sable-core --example generate-types --features typegen -- --check
+
+  # The app crate is the Android and iOS shell. This job lints and tests it on
+  # the Linux host. The android and ios jobs lint the real targets.
+  app:
+    name: App crate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUSTC_WRAPPER: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID != '' && 'sccache' || '' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
+    steps:
+      - name: Check out repository
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Rust workspace
+        uses: ./.forgejo/actions/rust
+        with:
+          components: clippy
+          tauri-dependencies: 'true'
+          cache-key: app
+
+      - name: Run Clippy
+        run: cargo clippy --locked -p app --all-targets -- -D warnings
+
+      - name: Install cargo-nextest
+        uses: https://github.com/taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.146
+
+      - name: Run tests
+        run: cargo nextest run --locked -p app
+
+  wasm:
+    name: WASM target
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUSTC_WRAPPER: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID != '' && 'sccache' || '' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
+    steps:
+      - name: Check out repository
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Supplies wasm-bindgen-test-runner at the version mise pins.
+      - name: Set up the Rust workspace
+        uses: ./.forgejo/actions/rust
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+          mise: 'true'
+          cache-key: wasm
+
+      - name: Install the WASM C toolchain
+        run: |
+          command -v clang && command -v llvm-ar && exit 0
+          sudo_cmd=()
+          [ "$(id -u)" -eq 0 ] || sudo_cmd=(sudo)
+          "${sudo_cmd[@]}" apt-get update
+          "${sudo_cmd[@]}" apt-get install --no-install-recommends -y clang llvm
+
+      - name: Run Clippy
+        run: cargo clippy --locked -p sable-wasm --target wasm32-unknown-unknown --all-targets --all-features -- -D warnings
+
+      # Not a GitHub-hosted image, so it carries neither browser nor driver, and
+      # noble's `chromium` is a stub for a snap, which cannot run here. Chrome
+      # comes from Google's own repository, and only Chrome for Testing
+      # publishes a chromedriver, so it is fetched for the milestone apt
+      # installed.
+      - name: Install Chrome and its driver
+        id: drivers
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://dl.google.com/linux/linux_signing_key.pub \
+            | sudo tee /etc/apt/keyrings/google-chrome.asc >/dev/null
+          echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/google-chrome.asc] https://dl.google.com/linux/chrome/deb/ stable main' \
+            | sudo tee /etc/apt/sources.list.d/google-chrome.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y google-chrome-stable python3 unzip
+          milestone="$(google-chrome --version | grep -oE '[0-9]+' | head -n 1)"
+          url="$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/latest-versions-per-milestone-with-downloads.json \
+            | python3 -c 'import json,sys;m=sys.argv[1];d=json.load(sys.stdin)["milestones"][m]["downloads"]["chromedriver"];print(next(e["url"] for e in d if e["platform"]=="linux64"))' "$milestone")"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/chromedriver.zip"
+          unzip -q -j "$RUNNER_TEMP/chromedriver.zip" '*/chromedriver' -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/chromedriver"
+          echo "chromedriver=$RUNNER_TEMP/chromedriver" >>"$GITHUB_OUTPUT"
+
+      # Chrome needs its sandbox off, having no user namespaces here; that is
+      # what webdriver.json carries.
+      - name: Run tests on Chrome
+        env:
+          CHROMEDRIVER: ${{ steps.drivers.outputs.chromedriver }}
+          WASM_BINDGEN_TEST_WEBDRIVER_JSON: ${{ github.workspace }}/.forgejo/webdriver.json
+        run: cargo test --locked -p sable-wasm --target wasm32-unknown-unknown --profile wasm-test
+
+  android:
+    name: Android target
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUSTC_WRAPPER: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID != '' && 'sccache' || '' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
+      MISE_ENV: tauri
+    steps:
+      - name: Check out repository
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Rust workspace
+        uses: ./.forgejo/actions/rust
+        with:
+          components: clippy
+          targets: aarch64-linux-android
+          mise: 'true'
+          cache-key: android
+
+      - name: Install the Android SDK and NDK
+        run: |
+          sudo_cmd=()
+          [ "$(id -u)" -eq 0 ] || sudo_cmd=(sudo)
+          "${sudo_cmd[@]}" apt-get update
+          "${sudo_cmd[@]}" apt-get install --no-install-recommends -y build-essential libclang-dev unzip
+          mise install
+          mise run --skip-deps tauri:setup:android
+
+      - name: Run Clippy
+        run: mise run check:android
+
+  ios:
+    name: iOS target
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      RUSTC_WRAPPER: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID != '' && 'sccache' || '' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
+    steps:
+      - name: Check out repository
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Rust workspace
+        uses: ./.forgejo/actions/rust
+        with:
+          components: clippy
+          targets: aarch64-apple-ios
+          cache-key: ios
+
+      - name: Run Clippy
+        run: cargo clippy --locked -p app --target aarch64-apple-ios -- -D warnings
+
+  policy:
+    name: Format and dependency policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # cargo-deny resolves the graph through `cargo metadata`, so cargo has to
+      # be on PATH, but it compiles nothing and wants no artifact cache.
+      - name: Set up Rust
+        uses: https://github.com/dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt
+
+      - name: Set up mise
+        uses: https://github.com/jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: '2026.12.2'
+          github_token: ''
+          cache: true
+          env: false
+          install: false
+
+      - name: Trust project mise configuration
+        run: mise settings set trusted_config_paths "$GITHUB_WORKSPACE"
+
+      # Prebuilt, rather than a `cargo install` that compiles it every run.
+      - name: Check dependency policy
+        run: mise run check:deny
+
+      - name: Check Rust formatting
+        if: ${{ !cancelled() }}
+        run: cargo fmt --all -- --check
