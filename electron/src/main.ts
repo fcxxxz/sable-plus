@@ -1007,7 +1007,8 @@ function registerDeepLinks(): void {
     // Flatpak, deb, rpm and Nix install a desktop entry that declares the schemes.
     const method = installMethod();
     if (method !== 'appimage' && method !== 'unpacked') return;
-    void claimSchemes(join(xdgDataHome(), 'applications'), IDENTIFIER, DEEP_LINK_SCHEMES);
+    const schemes = IDENTIFIER.startsWith('local.sable.plus') ? [IDENTIFIER] : DEEP_LINK_SCHEMES;
+    void claimSchemes(join(xdgDataHome(), 'applications'), IDENTIFIER, schemes);
   } else if (app.isPackaged) {
     for (const scheme of DEEP_LINK_SCHEMES) {
       // Keep the user's existing Matrix and Sable URL handlers.

@@ -93,3 +93,7 @@ mutants.out.old/
 *.sqlite3
 *.sqlite-wal
 *.sqlite-shm
+
+# Local Python utilities
+__pycache__/
+*.pyc

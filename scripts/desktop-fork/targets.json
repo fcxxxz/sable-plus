@@ -1,0 +1,63 @@
+{
+  "upstream": "26.12.3",
+  "electron": "45.6.1",
+  "targets": {
+    "mac": {
+      "os": "darwin",
+      "arch": "arm64",
+      "archive": "sable-26.12.3-arm64.zip",
+      "sha256": "36514da814104c21acaf380e4d0598aae7802acc331321ee0fe323e8435d84dd",
+      "electronSha256": "dc75a922132e76691ab5fbbbd35c57faf0f584752ceb047cdb1cd207b3711eec",
+      "modules": {
+        "sable_node.node": "b5b7f83936ad373d47552e1b14c20088c83c5ad8d884c60a2e150f07bd36ba05",
+        "sable_audiofox.node": "613a2ce9e69a811a3fa04cf5ecfc3a82a6da0f8be1fd2c2cc5f75408020876f1"
+      }
+    },
+    "mac-x64": {
+      "os": "darwin",
+      "arch": "x64",
+      "archive": "sable-26.12.3-x64.zip",
+      "sha256": "c815e4134b3cea2e6c209402f2ead1291a0eca964b931dc0fcaf0b0d15ecccc7",
+      "electronSha256": "038b5d278513e9044f99d6848cb6fbe1fdf86665fc6ac620e4f08e8956130352",
+      "modules": {
+        "sable_node.node": "074948589ce3029acdbff31f80859e5ef760153a7f6aab4adbf1fba81d149e1a",
+        "sable_audiofox.node": "27612542af625dedab8cee4cab3d57b33692f141c5c2a0c8a460fd248d99f0c9"
+      }
+    },
+    "windows": {
+      "os": "win32",
+      "arch": "x64",
+      "archive": "sable-26.12.3-x64.exe",
+      "sha256": "b65776b271423c6b060c743fa2a17cf6e04c4cd1320f25fbd9477ad14376a446",
+      "electronSha256": "e7677a96d51a3c6f4eb6b3d9fc68600f50720e31b9d9ce2f5afab1bbe091348d",
+      "modules": {
+        "sable_node.node": "657ac3f398ce086ffe5eba47fb6ce877fed63b33bb421e7c87a90d2d611fbf1b",
+        "sable_audiofox.node": "7c33f70a86bff99a852cd4bcbe07194e89bf7d5086eddcd6316ff662a81b8336"
+      }
+    },
+    "linux-x64": {
+      "os": "linux",
+      "arch": "x64",
+      "archive": "sable-26.12.3-x64.tar.gz",
+      "sha256": "965e415d1aee87efbf7b86f524aae7f42afffd68eea9b6578f81ab5352b20cca",
+      "electronSha256": "c0970f342bf3d1483195437015f1bb0d319478f6c3d210d538ed21e4222f6a3c",
+      "modules": {
+        "sable_node.node": "b78e54ccdb96e450c1d6de1a49c138a4108ec586d323ffbd32208db9458917b6",
+        "sable_audiofox.node": "6ccbeac5ed3326279f2fbe117cd44c90e063ee588a82b7aa886402db0ef4fe98",
+        "venmic-x64.node": "b9645bfb48380b2012e1ae7d074c05bf06df4bea87b1d9f8f596207a97e32eb1"
+      }
+    },
+    "linux-arm64": {
+      "os": "linux",
+      "arch": "arm64",
+      "archive": "sable-26.12.3-arm64.tar.gz",
+      "sha256": "00294eb707bbd06cb7b736eeacf0e0bd446b1a32fe70e0f8c65f0e706868d56f",
+      "electronSha256": "1943c907c218ad10579a0cab7b2a0e19c4ad3c3c0206f571de58b1cdba536213",
+      "modules": {
+        "sable_node.node": "cee72106f06d110915aef9ecb0f28d5e94f694b16d5b1a14730031f50595c2bd",
+        "sable_audiofox.node": "219f1aeff3f4522aac969745d7ebb445e00bc4d994597dc89c431fd114a29ad9",
+        "venmic-arm64.node": "107019ad515ff2362b4cb9223b059278539683e3c3740eac91da2dd2e2efb044"
+      }
+    }
+  }
+}

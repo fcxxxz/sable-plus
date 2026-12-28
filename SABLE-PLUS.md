@@ -32,52 +32,39 @@ Windows bring the main window to the front, restore it when minimized, or hide
 it when focused. Change the switch under Settings → Desktop → Window. The
 shortcut is registered by the app itself and released when it quits.
 
-## Build from a checkout or the matching source archive
+## Desktop releases
 
-Use Node 26 and pnpm 12.26.0 on macOS arm64. The repository includes the 26.12.3
-model bindings and binary. To generate them again from the matching Mac release,
-use the optional model.mjs command below. The script verifies the exact model,
-JavaScript and service-worker hashes, and compares export arities with Rust.
-For a fresh source build of the WASM packages see scripts/build/build-wasm.mjs
-and the toolchain in rust-toolchain.toml.
+Run **Actions → Sable Plus Desktop Release → Run workflow** on a branch for a build-only check. The `desktop-*` artifacts and checksums are kept for seven days. GitHub presents them as artifact ZIPs. Extract the outer ZIP before checking the downloaded package.
 
-For each target platform, download the matching ZIP from [Electron 45.6.1](https://github.com/electron/electron/releases/tag/v45.6.1). Extract the two native modules from the matching [Sable 26.12.3 desktop package](https://git.sable.moe/SableClient/sable-next/releases/tag/v26.12.3). They are under `Contents/Resources/app.asar.unpacked/dist` on macOS or `resources/app.asar.unpacked/dist` on Windows. The packaging script verifies all three SHA-256 digests for the selected platform. Only the files for your chosen platform are required.
+A push of a version tag such as `v1.2.3` publishes a GitHub Release after every check succeeds. A suffix such as `-rc.1` marks a pre-release. The label on each binary follows the tag. A manual run uses the checked-out version. Each release contains the five desktop archives, source from the same commit and `SHA256SUMS`. No personal access token or signing keys are required. Only the job triggered by pushing a tag can write releases. Do not reuse or move a published tag.
 
-```text
-.desktop-cache/
-├── electron-v45.6.1-darwin-arm64.zip
-├── electron-v45.6.1-win32-x64.zip
-└── native/
-    ├── mac/
-    │   ├── sable_node.node
-    │   └── sable_audiofox.node
-    └── windows/
-        ├── sable_node.node
-        └── sable_audiofox.node
-```
+## Local build
 
-The normal electron/build.mjs Cargo build remains available without the
-SABLE_PREBUILT_DIR variable for developers rebuilding native code.
+Use Node 26.15.1, pnpm 12.26.0, Python 3.9 or later, and curl. Windows packaging also requires 7-Zip. macOS packaging requires macOS with codesign and ditto. The repository includes the WASM model and bindings for Sable 26.12.3. Regenerating those from a matching Mac installation is optional.
 
 ```sh
 pnpm install --frozen-lockfile --ignore-scripts
-# Optional, if regenerating the packaged model
-# node scripts/desktop-fork/model.mjs "/Applications/Sable.app/Contents/Resources"
-
 export SABLE_DESKTOP_ONLY=1 SABLE_BUILD_FLAVOR=stable SABLE_FOSS=1
 export VITE_APP_VERSION=26.12.3 VITE_SENTRY_DSN="" SENTRY_AUTH_TOKEN=""
-node_modules/.bin/vitest run --project node --project happy-dom --testTimeout=20000
-node_modules/.bin/svelte-check --tsconfig ./tsconfig.desktop.json
-VITE_SABLE_PLUS=1 node_modules/.bin/vite build
-node scripts/desktop-fork/package.mjs mac .desktop-cache
-node scripts/desktop-fork/package.mjs windows .desktop-cache
+python3 -m unittest discover -s scripts/desktop-fork -p 'test_*.py'
+pnpm exec svelte-kit sync
+pnpm exec svelte-check --tsconfig ./tsconfig.desktop.json
+pnpm exec vitest run --project node --project happy-dom --testTimeout=20000
+VITE_SABLE_PLUS=1 pnpm exec vite build
+
+# Choose one of mac, mac-x64, windows, linux-x64 or linux-arm64.
+target=mac
+python3 scripts/desktop-fork/prepare.py "$target" .desktop-cache
+node scripts/desktop-fork/package.mjs "$target" .desktop-cache
+python3 scripts/desktop-fork/archive.py "$target" electron/release/archives
 ```
 
-Package in sequence since the two native builds share electron/dist. Output
-is under electron/release/mac-arm64 and electron/release/win-unpacked.
-The Mac app uses an ad hoc signature. The Windows build is an unsigned
-portable folder. Keep all files together and start Sable Plus.exe.
+When building multiple targets locally, run the final three commands sequentially. The targets share `electron/dist`. Each job on GitHub runs in a separate workspace.
 
-The desktop type configuration excludes browser-only Rust workers. The node
-worker stack test uses its existing mock and desktop-only virtual import
-resolution. Running a web client requires the full upstream web WASM build.
+## Native inputs
+
+The desktop packaging path downloads verified runtime archives for Electron 45.6.1 and extracts the native addons from the corresponding Sable 26.12.3 release without executing the upstream installer. The pinned archives and module hashes are in [targets.json](scripts/desktop-fork/targets.json). The Linux bundles include the matching architecture of Venmic. If a cached file fails verification, replace it with a clean copy and investigate the mismatch.
+
+These packages reuse pinned upstream Rust binaries. Changes to native Rust sources need a native rebuild and updated pins before they can ship. See [electron/build.mjs](electron/build.mjs) for the Cargo path without SABLE_PREBUILT_DIR, and [scripts/build/build-wasm.mjs](scripts/build/build-wasm.mjs) for the full web WASM build. Desktop tests exclude the browser-only workers from type checking and use the existing browser worker mock for the stack trace test.
+
+The Mac binaries are ad hoc signed, without notarization. Windows packages are unsigned. Extract each archive as a whole before running. On Linux use the sable-plus executable in the extracted directory.

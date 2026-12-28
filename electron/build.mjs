@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -48,7 +48,16 @@ for (const name of addons) {
   if (process.platform === 'win32' && existsSync(pdb)) copyFileSync(pdb, join(out, `${name}.pdb`));
 }
 
-if (process.platform === 'linux') {
+if (prebuilt) {
+  // A cross-build must never include a host-architecture voice module.
+  for (const arch of ['x64', 'arm64']) {
+    const file = 'venmic-' + arch + '.node';
+    rmSync(join(out, file), { force: true });
+    if (process.env.SABLE_PREBUILT_TARGET === 'linux-' + arch) {
+      copyFileSync(join(prebuilt, file), join(out, file));
+    }
+  }
+} else if (process.platform === 'linux') {
   const prebuild = join(
     here,
     'node_modules/@vencord/venmic/prebuilds',

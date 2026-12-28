@@ -13,4 +13,6 @@ protocols:
   - name: Sable Plus
     schemes:
       - local.sable.plus
+linux:
+  executableName: sable-plus
 publish: null
