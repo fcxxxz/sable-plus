@@ -629,3 +629,33 @@ test('an older local retry cannot replace a new search or its paging state', asy
   expect(search.hits.map((hit) => hit.event_id)).toEqual(['$new']);
   search.dispose();
 });
+
+test.each(['，', '。', '，。', '！？', '...', '.*', '你， 好。', '你好，世界。'])(
+  'searches punctuation literally in scoped messages for %s',
+  async (text) => {
+    const searchMessages = vi.fn().mockResolvedValue(page([]));
+    const { core } = coreReturning(searchMessages);
+    const search = new MessageSearch(
+      core,
+      () => groupDirectory,
+      () => true
+    );
+    search.query = `in:!group:test from:@kris:example.org ${text}`;
+    search.schedule();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(searchMessages).toHaveBeenCalledTimes(1);
+    expect(searchMessages).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: '',
+        words: [],
+        order: 'recent',
+        filter: expect.objectContaining({
+          rooms: ['!group:test'],
+          senders: ['@kris:example.org'],
+          phrases: text.split(' '),
+          pattern: null,
+        }),
+      })
+    );
+  }
+);

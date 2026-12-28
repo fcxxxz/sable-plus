@@ -133,3 +133,9 @@ test('only the words the core matched are marked', () => {
   expect(marked('the category list', ['category'])).toEqual(['category']);
   expect(marked('Rustを使う', ['Rust'])).toEqual(['Rust']);
 });
+
+test('literal punctuation highlights without requiring word boundaries on either side', () => {
+  expect(marked('Sable，Plus。', ['，'])).toEqual(['，']);
+  expect(marked('A，。B，C', ['，。'])).toEqual(['，。']);
+  expect(marked('a.b', ['.'])).toEqual(['.']);
+});

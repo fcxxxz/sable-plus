@@ -24,6 +24,19 @@ export const MESSAGE_SEARCH_FIELD_ID = 'message-search-field';
 
 const emptyDirectory: SearchDirectory = { rooms: [], people: [] };
 
+// The full-text tokenizer discards punctuation. A local phrase checks the actual
+// decrypted body and keeps adjacent marks together, without interpreting regexes.
+function searchableParts(text: string) {
+  const words: string[] = [];
+  const literals: string[] = [];
+  for (const part of text.split(/\s+/u)) {
+    if (!part) continue;
+    if (!/[\p{L}\p{N}]/u.test(part) || /[，。！？、；：…]/u.test(part)) literals.push(part);
+    else words.push(part);
+  }
+  return { text: words.join(' '), literals };
+}
+
 export function uniqueHits(hits: SearchHitView[]): SearchHitView[] {
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to a single filter pass
   const ids = new Set<string>();
@@ -78,7 +91,8 @@ export class MessageSearch {
   }
 
   readonly parsed: ParsedQuery = $derived(parseSearchQuery(this.query));
-  readonly words: string[] = $derived(queryWords(this.parsed.text));
+  readonly parts = $derived(searchableParts(this.parsed.text));
+  readonly words: string[] = $derived(queryWords(this.parts.text));
 
   get unresolved(): SearchToken[] {
     return this.resolved.unresolved;
@@ -218,10 +232,11 @@ export class MessageSearch {
     preserveResults = false,
     quiet = false
   ): Promise<void> {
-    const { text } = this.parsed;
+    const { text, literals } = this.parts;
 
     try {
-      const filter = this.resolved.filter;
+      const base = this.resolved.filter;
+      const filter = literals.length ? { ...base, phrases: [...base.phrases, ...literals] } : base;
       const order = this.order;
       const words = this.words;
       // In 26.12.3 explicit state-event filtering is handled by the local index.

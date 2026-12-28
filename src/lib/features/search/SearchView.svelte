@@ -161,7 +161,7 @@
   let input = $state<HTMLInputElement>();
   let results = $state<HTMLElement>();
 
-  let phrases = $derived(search.parsed.phrases);
+  let phrases = $derived([...search.parsed.phrases, ...search.parts.literals]);
 
   onMount(() => {
     void core.refreshSearchCoverage().then(() => {

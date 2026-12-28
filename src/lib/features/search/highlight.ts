@@ -37,7 +37,7 @@ function matchRanges(body: string, terms: readonly string[]): Range[] {
   const phrases = terms.filter((term) => /\s/.test(term.trim()) || UNSPACED.test(term));
   const ranges = [
     ...phrases.flatMap((phrase) => phraseRanges(body, phrase)),
-    ...words.flatMap((word) => phraseRanges(body, word, true)),
+    ...words.flatMap((word) => phraseRanges(body, word, /[\p{L}\p{N}]/u.test(word))),
   ];
 
   ranges.sort((left, right) => left[0] - right[0] || left[1] - right[1]);
