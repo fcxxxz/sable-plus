@@ -172,6 +172,11 @@ impl Core {
             .login_client(&account_store_id, &homeserver, reauth.as_ref())
             .await?;
         let endpoint = client.homeserver();
+        // Discovery may delegate to a different origin than the one the user typed.
+        #[cfg(feature = "secure-homeservers")]
+        if !crate::tls::allows_password_endpoint(&homeserver, &endpoint) {
+            return Err(RpcCode::InvalidUrl.into());
+        }
 
         tracing::info!(
             operation = "password_login",

@@ -72,13 +72,44 @@ pub fn apply(builder: ClientBuilder) -> ClientBuilder {
     builder.tls_backend_preconfigured(config)
 }
 
+/// Enforce secure delegation before submitting account credentials. A local test
+/// server is allowed only when the user supplied the same loopback origin.
+#[cfg(feature = "secure-homeservers")]
+#[must_use]
+pub fn allows_password_endpoint(requested: &str, endpoint: &url::Url) -> bool {
+    if !endpoint.username().is_empty() || endpoint.password().is_some() || !endpoint.has_host() {
+        return false;
+    }
+    endpoint.scheme() == "https"
+        || (endpoint.scheme() == "http"
+            && matches!(
+                endpoint.host_str(),
+                Some("localhost" | "127.0.0.1" | "[::1]")
+            )
+            && url::Url::parse(requested).is_ok_and(|url| url.origin() == endpoint.origin()))
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn apply_sdk(builder: matrix_sdk::ClientBuilder) -> matrix_sdk::ClientBuilder {
     use std::time::Duration;
 
     // Pings evict a connection left on the network the device switched away from.
+    let builder_http = reqwest::Client::builder();
+    #[cfg(feature = "secure-homeservers")]
+    let builder_http = builder_http.redirect(reqwest::redirect::Policy::custom(|attempt| {
+        let previous = attempt.previous();
+        if previous.len() >= 10
+            || previous
+                .first()
+                .is_none_or(|url| !allows_password_endpoint(url.as_str(), attempt.url()))
+        {
+            attempt.stop()
+        } else {
+            attempt.follow()
+        }
+    }));
     let Ok(client) = apply(
-        reqwest::Client::builder()
+        builder_http
             .timeout(Duration::from_secs(30))
             .http2_keep_alive_interval(Duration::from_secs(15))
             .http2_keep_alive_timeout(Duration::from_secs(10)),
