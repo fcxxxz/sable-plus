@@ -4,6 +4,8 @@ import { render, screen, within } from '@testing-library/svelte';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 
+import { DEFAULT_APP_NAME } from '#lib/deployment/default-app-name.js';
+
 vi.mock('$app/state', () => import('#lib/test-support/app-state.js'));
 vi.mock('$app/navigation', () => import('#lib/test-support/app-navigation.js'));
 
@@ -60,6 +62,8 @@ test('rejects a file that is not a settings file', async () => {
   render(SettingsFile);
   await choose(JSON.stringify({ 'moe.sable.next.workspace': { v: 1, settings: {} } }));
 
-  expect(await screen.findByText(/not a Sable settings file/)).toBeInTheDocument();
+  expect(
+    await screen.findByText(`That file is not a ${DEFAULT_APP_NAME} settings file.`)
+  ).toBeInTheDocument();
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });

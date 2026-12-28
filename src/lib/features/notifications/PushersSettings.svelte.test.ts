@@ -4,6 +4,8 @@ import { render, screen, within } from '@testing-library/svelte';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 
+import { DEFAULT_APP_NAME } from '#lib/deployment/default-app-name.js';
+
 import type { RegisteredPusherView } from '#src/generated/protocol';
 
 vi.mock('#lib/core/context.js');
@@ -90,7 +92,7 @@ test('lists registered pushers and marks the Sable ones', async () => {
     within(phone).getByRole('button', { name: 'Copy the push provider URL' })
   ).toHaveTextContent('https://ntfy.example.org/_matrix/push/v1/notify');
   expect(within(phone).getByText('Push provider')).toBeInTheDocument();
-  expect(within(browser).getByText('Sable')).toHaveClass('status-badge-neutral');
+  expect(within(browser).getByText(DEFAULT_APP_NAME)).toHaveClass('status-badge-neutral');
   expect(screen.queryByText('This device')).not.toBeInTheDocument();
   expect(within(browser).getByText('Awaiting confirmation')).toHaveClass('status-badge-warning');
 });

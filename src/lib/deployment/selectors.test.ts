@@ -27,6 +27,7 @@ afterEach(() => {
   vi.mocked(isTauri).mockReturnValue(false);
 });
 
+const expectedName = import.meta.env.VITE_SABLE_PLUS === '1' ? 'Sable Plus' : 'Sable';
 const sable = parseRuntimeConfig({});
 const acme = parseRuntimeConfig({
   branding: { appName: 'Acme' },
@@ -35,11 +36,11 @@ const acme = parseRuntimeConfig({
   auth: { disableRegistration: true },
 });
 
-test('an unbranded deployment is Sable', () => {
-  expect(appName(sable)).toBe('Sable');
-  expect(pageTitle('Settings', sable)).toBe('Settings - Sable');
-  expect(pageTitle('', sable)).toBe('Sable');
-  expect(deviceDisplayName(sable)).toBe('Sable on Android');
+test('an unbranded deployment uses its desktop build name', () => {
+  expect(appName(sable)).toBe(expectedName);
+  expect(pageTitle('Settings', sable)).toBe(`Settings - ${expectedName}`);
+  expect(pageTitle('', sable)).toBe(expectedName);
+  expect(deviceDisplayName(sable)).toBe(`${expectedName} on Android`);
   expect(privacyUrl(sable)).toBe(SABLE_PRIVACY_URL);
   expect(registrationEnabled(sable)).toBe(true);
 });
@@ -78,8 +79,8 @@ test('a problem is reported in the support room, else at the bug report link, el
 
 test('a nightly build says so in the device name', () => {
   build.nightly = true;
-  expect(deviceDisplayName(sable)).toBe('Sable (Nightly) on Android');
-  expect(oauthClientName(sable)).toBe('Sable (Nightly)');
+  expect(deviceDisplayName(sable)).toBe(`${expectedName} (Nightly) on Android`);
+  expect(oauthClientName(sable)).toBe(`${expectedName} (Nightly)`);
   build.nightly = false;
 });
 

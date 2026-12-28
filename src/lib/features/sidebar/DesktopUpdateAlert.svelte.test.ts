@@ -4,6 +4,8 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
+import { DEFAULT_APP_NAME } from '#lib/deployment/default-app-name.js';
+
 import { preferences } from '#lib/settings/preferences.svelte.js';
 import Harness from './DesktopUpdateAlertHarness.test.svelte';
 
@@ -29,7 +31,7 @@ test('package-managed builds announce updates without offering to install them',
 
   expect(
     await screen.findByText(
-      'A newer version is available. Update Sable through your package manager.'
+      `A newer version is available. Update ${DEFAULT_APP_NAME} through your package manager.`
     )
   ).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument();

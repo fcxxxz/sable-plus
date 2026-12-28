@@ -2,6 +2,8 @@
 
 import { beforeEach, expect, test, vi } from 'vitest';
 
+import { DEFAULT_APP_NAME } from '#lib/deployment/default-app-name.js';
+
 import type { CoreClient } from '#lib/core/client.svelte.js';
 
 const mocks = vi.hoisted(() => ({
@@ -381,12 +383,14 @@ test('uses the configured device name', () => {
   const session = { account_id: 'a', device_id: 'LAPTOP' };
   const own = (display_name: string | null) => ({ is_own: true, display_name });
 
-  expect(pusherDisplayName({ session, deviceList: [] } as unknown as CoreClient)).toBe('Sable');
+  expect(pusherDisplayName({ session, deviceList: [] } as unknown as CoreClient)).toBe(
+    DEFAULT_APP_NAME
+  );
   expect(
     pusherDisplayName({ session, deviceList: [own('Work Firefox')] } as unknown as CoreClient)
   ).toBe('Work Firefox');
   expect(pusherDisplayName({ session, deviceList: [own('  ')] } as unknown as CoreClient)).toBe(
-    'Sable'
+    DEFAULT_APP_NAME
   );
 });
 
@@ -394,7 +398,7 @@ test('updates the pusher after a device rename', async () => {
   mocks.activeServiceWorker.mockResolvedValue(registration(SERVER_KEY));
   await syncPushSubscription(client, NONE);
   expect(commandsOf.setWebPusher).toHaveBeenLastCalledWith({
-    pusher: expect.objectContaining({ device_display_name: 'Sable' }) as unknown,
+    pusher: expect.objectContaining({ device_display_name: DEFAULT_APP_NAME }) as unknown,
   });
 
   Object.assign(client, { deviceList: [{ is_own: true, display_name: 'Work Firefox' }] });

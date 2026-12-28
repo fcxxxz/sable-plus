@@ -48,15 +48,28 @@ describe('redirect authentication', () => {
   });
 
   describe('native callback URI forms', () => {
-    afterEach(() => vi.unstubAllGlobals());
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    test.each([true, false])('Plus only uses its own callback scheme (stable=%s)', (stable) => {
+      vi.stubEnv('VITE_SABLE_PLUS', '1');
+      vi.stubGlobal('__SABLE_STABLE__', stable);
+      vi.stubGlobal('sableElectron', {});
+      expect(nativeRedirectUri('oidc')).toBe('local.sable.plus:/login');
+      expect(nativeRedirectUri('sso')).toBe('local.sable.plus://login');
+    });
 
     test('stable keeps the v1 schemes', () => {
+      vi.stubEnv('VITE_SABLE_PLUS', '0');
       vi.stubGlobal('__SABLE_STABLE__', true);
       expect(nativeRedirectUri('oidc')).toBe('moe.sable.app:/login');
       expect(nativeRedirectUri('sso')).toBe('sable://login');
     });
 
     test('nightly and development use their own scheme', () => {
+      vi.stubEnv('VITE_SABLE_PLUS', '0');
       vi.stubGlobal('__SABLE_STABLE__', false);
       expect(nativeRedirectUri('oidc')).toBe('moe.sable.next:/login');
       expect(nativeRedirectUri('sso')).toBe('moe.sable.next://login');
@@ -65,6 +78,7 @@ describe('redirect authentication', () => {
     test.each([true, false])(
       'Electron uses the schemes its package registers (stable=%s)',
       (stable) => {
+        vi.stubEnv('VITE_SABLE_PLUS', '0');
         vi.stubGlobal('__SABLE_STABLE__', stable);
         vi.stubGlobal('sableElectron', {});
         expect(nativeRedirectUri('oidc')).toBe(
