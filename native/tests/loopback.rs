@@ -20,6 +20,7 @@ struct Fixture {
     directory: PathBuf,
     host: String,
     room: String,
+    bridge: String,
     png: Vec<u8>,
 }
 
@@ -31,6 +32,7 @@ impl Fixture {
         let png = fs::read(directory.join("sample.png"))?;
         sable_core::secrets::install_file_secrets(&directory);
         Ok(Self {
+            bridge: fs::read_to_string(directory.join("bridge.txt"))?,
             directory,
             host: format!("127.0.0.1:{port}"),
             room: env::var("SABLE_LOOPBACK_ROOM")?,
@@ -55,6 +57,8 @@ impl Fixture {
     async fn subscribe(&self, client: &mut Client) -> Result<SubscribeOk> {
         let mut list = client.rooms().await?;
         while !list.rooms.iter().any(|row| {
+            row.room_id.as_str() == self.bridge && matches!(row.state, RoomStateView::Joined)
+        }) || !list.rooms.iter().any(|row| {
             row.room_id.as_str() == self.room
                 && matches!(row.state, RoomStateView::Joined)
                 && row.encrypted == Some(true)
@@ -162,6 +166,34 @@ async fn encrypted_roundtrip() -> Result<()> {
     timeout(WAIT, fixture.subscribe(&mut alice))
         .await
         .context("Alice room sync")??;
+    let joined = sable_plus_native::members::list(&bob.core, &fixture.room, None).await?;
+    ensure!(joined.len() == 2);
+    ensure!(
+        joined
+            .iter()
+            .any(|m| m.id == format!("@alice:{}", fixture.host)
+                && m.level == 100
+                && m.role == "管理员")
+    );
+    ensure!(
+        joined
+            .iter()
+            .any(|m| m.id == format!("@bob:{}", fixture.host) && m.level == 0 && m.role == "成员")
+    );
+    let bridge = sable_plus_native::members::list(&bob.core, &fixture.bridge, None).await?;
+    ensure!(bridge.len() == 2);
+    ensure!(
+        bridge
+            .iter()
+            .any(|m| m.id == format!("@alice:{}", fixture.host)
+                && m.level == 100
+                && m.role == "Matrix 房间管理员")
+    );
+    ensure!(
+        bridge
+            .iter()
+            .any(|m| m.id == format!("@bob:{}", fixture.host) && m.level == 75 && m.role == "群主")
+    );
     timeout(WAIT, fixture.send(&alice))
         .await
         .context("send text and PNG")??;

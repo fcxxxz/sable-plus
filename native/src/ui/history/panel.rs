@@ -11,36 +11,6 @@ pub(in crate::ui) fn open_button(id: &'static str, cx: &mut Context<Desktop>) ->
         .on_click(cx.listener(|this, _, window, cx| this.show_history(window, cx)))
 }
 
-pub(in crate::ui) fn drag_overlay(cx: &mut Context<Desktop>) -> Stateful<Div> {
-    div()
-        .id("history-drag")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .cursor_col_resize()
-        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, w, cx| {
-            let Screen::Chat(chat) = &mut this.screen else {
-                return;
-            };
-            let width = w.viewport_size().width;
-            chat.history.dragging = event.dragging();
-            if chat.history.dragging {
-                let x = width - event.position.x - px(HANDLE / 2.);
-                chat.history.share = (f32::from(x) / f32::from(available(width))).clamp(0., 1.);
-            }
-            cx.notify();
-        }))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                if let Screen::Chat(chat) = &mut this.screen {
-                    chat.history.dragging = false;
-                    cx.notify();
-                }
-            }),
-        )
-}
-
 fn preview(body: &str, query: &str) -> String {
     let position = if query.is_empty() {
         0
@@ -73,35 +43,6 @@ fn option(id: &'static str, text: &'static str, selected: bool) -> Button {
 }
 
 impl History {
-    pub fn handle(&self, cx: &mut Context<Desktop>) -> Stateful<Div> {
-        let t = cx.theme().colors;
-        row()
-            .id("history-handle")
-            .flex_none()
-            .h_full()
-            .w(px(HANDLE))
-            .justify_center()
-            .cursor_col_resize()
-            .child(div().h_full().w(px(1.)).bg(t.border))
-            .hover(move |s| s.bg(t.accent))
-            .when(self.dragging, |s| s.bg(t.accent))
-            .tooltip(|w, cx| Tooltip::new("拖动调整宽度，双击恢复默认").build(w, cx))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, w, cx| {
-                    if let Screen::Chat(chat) = &mut this.screen {
-                        w.prevent_default();
-                        if event.click_count > 1 {
-                            chat.history.share = INITIAL_SHARE;
-                        } else {
-                            chat.history.dragging = true;
-                        }
-                        cx.notify();
-                    }
-                }),
-            )
-    }
-
     fn controls(&self, chat: &Workspace, cx: &mut Context<Desktop>) -> Div {
         let t = cx.theme().colors;
         let all = self.all_rooms || chat.selected.is_none();
@@ -197,7 +138,7 @@ impl History {
                     .child(
                         tool("close-history", "close", "关闭搜索  Esc")
                             .small()
-                            .on_click(cx.listener(|this, _, w, cx| this.close_history(w, cx))),
+                            .on_click(cx.listener(|this, _, w, cx| this.close_drawer(w, cx))),
                     ),
             )
             .child(scope)

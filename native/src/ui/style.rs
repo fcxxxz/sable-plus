@@ -30,6 +30,9 @@ impl AssetSource for Assets {
             "server" => stroke!(
                 "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M2 12h20M12 2C6 7 6 17 12 22C18 17 18 7 12 2Z"
             ),
+            "members" => stroke!(
+                "M4 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0M1 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 4a3.5 3.5 0 0 1 0 7M18 14q5 1 5 6v1"
+            ),
             "account" => {
                 stroke!("M8 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1")
             }

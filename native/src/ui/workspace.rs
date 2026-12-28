@@ -13,6 +13,8 @@ pub(super) struct Workspace {
     status: String,
     pub rooms: Vec<Room>,
     pub history: History,
+    pub drawer: drawer::Drawer,
+    pub members: members::Members,
     pub focus: FocusHandle,
     loaded: bool,
     visible: Vec<usize>,
@@ -67,6 +69,8 @@ impl Workspace {
             status: "正在同步…".into(),
             rooms: vec![],
             history: History::new(window, cx),
+            drawer: drawer::Drawer::default(),
+            members: members::Members::new(window, cx),
             focus: cx.focus_handle(),
             loaded: false,
             visible: vec![],
@@ -137,6 +141,9 @@ impl Workspace {
                     self.save_draft(cx);
                     self.show_list = true;
                     self.history.changed_room();
+                    if self.drawer.active == Some(Panel::Members) {
+                        self.drawer.hide();
+                    }
                 }
                 self.loaded = true;
                 self.rooms = rooms;
@@ -182,6 +189,7 @@ impl Workspace {
             self.stopped = true;
             self.status = "连接服务已停止".into();
             self.history.stop();
+            self.drawer.hide();
         }
         if matches!(action, "logout" | "worker") {
             self.signing_out = false;
@@ -408,8 +416,8 @@ impl Workspace {
         let width = window.viewport_size().width;
         let sidebar = sidebar_width(width);
         let narrow = sidebar.is_none();
-        let search_width = self.history.split_width(width);
-        let standalone = self.history.open && search_width.is_none();
+        let panel_width = self.drawer.split_width(width);
+        let standalone = self.drawer.active.is_some() && panel_width.is_none();
         let split = !narrow || (self.show_list && !standalone);
         let t = cx.theme().colors;
         let mut layout = row()
@@ -418,10 +426,10 @@ impl Workspace {
             .key_context("SableWorkspace")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &FindMessages, w, cx| this.show_history(w, cx)))
-            .on_action(cx.listener(|this, _: &CloseSearch, w, cx| this.close_history(w, cx)))
+            .on_action(cx.listener(|this, _: &CloseSearch, w, cx| this.close_drawer(w, cx)))
             .on_action(
                 cx.listener(|this, _: &gpui_component::input::Escape, w, cx| {
-                    this.close_history(w, cx)
+                    this.close_drawer(w, cx)
                 }),
             )
             .capture_action(
@@ -433,7 +441,7 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &FindRoom, w, cx| {
                 if let Screen::Chat(chat) = &mut this.screen {
                     chat.show_list = true;
-                    chat.history.hide();
+                    chat.drawer.hide();
                     chat.search.update(cx, |s, cx| s.focus(w, cx));
                     cx.notify();
                 }
@@ -479,17 +487,20 @@ impl Workspace {
             };
             layout = layout.child(div().flex_1().min_w_0().h_full().child(content));
         }
-        if self.history.open {
-            let panel = self.history.render(self, cx);
-            if let Some(search_width) = search_width {
+        if let Some(active) = self.drawer.active {
+            let panel = match active {
+                Panel::History => self.history.render(self, cx),
+                Panel::Members => self.members.render(self, cx),
+            };
+            if let Some(panel_width) = panel_width {
                 layout = layout
-                    .child(self.history.handle(cx))
-                    .child(div().h_full().flex_none().w(search_width).child(panel));
+                    .child(self.drawer.handle(cx))
+                    .child(div().h_full().flex_none().w(panel_width).child(panel));
             } else {
                 layout = layout.child(div().flex_1().min_w_0().h_full().child(panel));
             }
-            if self.history.dragging {
-                layout = layout.child(history::drag_overlay(cx));
+            if self.drawer.dragging {
+                layout = layout.child(drawer::drag_overlay(cx));
             }
         }
         col()
@@ -543,14 +554,17 @@ impl Desktop {
         }
         chat.show_list = false;
         if chat
-            .history
+            .drawer
             .split_width(window.viewport_size().width)
             .is_none()
         {
-            chat.history.hide();
+            chat.drawer.hide();
         }
         if !chat.active(id) {
             chat.history.changed_room();
+            if chat.drawer.active == Some(Panel::Members) {
+                chat.drawer.hide();
+            }
         }
         if let Some(active) = chat.selected.as_ref().filter(|s| s.id == id)
             && event.is_none()

@@ -14,6 +14,7 @@ use sable_core::{
 };
 use tokio::sync::oneshot;
 
+pub use crate::members::{Member, Presence};
 pub use crate::search::{SearchHit, SearchOrder, SearchRequest};
 pub use crate::view::{Line, Room};
 use crate::{
@@ -31,6 +32,15 @@ pub enum Command {
     },
     Logout,
     Select(String),
+    Members(String),
+    Read {
+        room: String,
+        event: String,
+    },
+    Presence {
+        room: String,
+        users: Vec<String>,
+    },
     Search(SearchRequest),
     Focus {
         room: String,
@@ -59,6 +69,15 @@ pub enum Update {
         user: String,
         server: String,
     },
+    Members {
+        room: String,
+        members: Vec<Member>,
+    },
+    Presence {
+        user: String,
+        presence: Presence,
+    },
+    MembersChanged(String),
     Status(String),
     SearchResults {
         token: u64,
@@ -184,12 +203,14 @@ impl Timeline {
 
 #[derive(Default)]
 struct State {
+    lookup: crate::members::Lookup,
     search: crate::search::Search,
     account_id: Option<String>,
     locked: bool,
     rooms: Option<SubscribeRoomListOk>,
     active: Option<Timeline>,
     images: tokio::task::JoinSet<()>,
+    receipts: tokio::task::JoinSet<()>,
 }
 
 impl State {
@@ -243,6 +264,9 @@ impl State {
         ui: &Sender<Update>,
     ) -> Result<()> {
         let snapshot = client.subscribe_at(&room, focus.as_deref()).await?;
+        if self.active.as_ref().is_none_or(|t| t.room != room) {
+            self.lookup = Default::default();
+        }
         let next = Timeline {
             focus,
             room,
@@ -289,6 +313,48 @@ impl State {
             Command::Foreground(active) => client.core.update_app_in_foreground(active).await,
             Command::Select(room) => self.select(client, room, None, ui).await?,
             Command::Focus { room, event } => self.select(client, room, Some(event), ui).await?,
+            Command::Read { room, event } => {
+                if let Some(active) = &self.active
+                    && !self.locked
+                    && active.room == room
+                    && active.focus.is_none()
+                    && let Some(event_id) = active
+                        .snapshot
+                        .items
+                        .iter()
+                        .rev()
+                        .filter_map(|item| item.event_id.as_ref())
+                        .find(|id| id.as_str() == event)
+                    && let Ok(room_id) = sable_core::ruma::RoomId::parse(room)
+                {
+                    // Use the shared core's private read receipts, targeted only at
+                    // the last event actually shown. Never mark a whole room by ID.
+                    let request = sable_core::api::timeline::MarkReadParams {
+                        room_id,
+                        event_id: Some(event_id.clone()),
+                        thread_root: None,
+                        subscription: Some(active.snapshot.subscription),
+                        fully_read: false,
+                    };
+                    let core = client.core.clone();
+                    while self.receipts.try_join_next().is_some() {}
+                    self.receipts.spawn(async move {
+                        let _ = core.run(request).await;
+                    });
+                }
+            }
+            Command::Members(room) => {
+                let network = self
+                    .rooms
+                    .as_ref()
+                    .and_then(|list| list.rooms.iter().find(|r| r.room_id.as_str() == room))
+                    .and_then(|r| r.bridge.as_ref())
+                    .map(|bridge| bridge.network.as_str());
+                let members = crate::members::list(&client.core, &room, network).await?;
+                self.lookup.set(&room, &members);
+                ui.send(Update::Members { room, members }).await?;
+            }
+            Command::Presence { room, users } => self.lookup.fetch(&client.core, &room, users),
             Command::Search(request) => {
                 let rooms = self
                     .rooms
@@ -397,6 +463,7 @@ impl State {
     ) -> Result<()> {
         let (mut rooms_dirty, mut timeline_dirty) = (false, false);
         let mut event = Some(first);
+        let mut members_changed = false;
         for _ in 0..128 {
             let Some(current) = event.take().or_else(|| client.events.try_recv().ok()) else {
                 break;
@@ -408,6 +475,27 @@ impl State {
                     self.locked = locked;
                     ui.send(Update::Locked(locked)).await?;
                 }
+                CoreEvent::Presence {
+                    user_id, presence, ..
+                } if self.account_id.is_some() => {
+                    ui.send(Update::Presence {
+                        user: user_id.to_string(),
+                        presence,
+                    })
+                    .await?;
+                }
+                CoreEvent::MembersChanged { room_id, .. }
+                | CoreEvent::PowerLevelsChanged { room_id }
+                | CoreEvent::ProfileChanged { room_id, .. } => {
+                    if self
+                        .active
+                        .as_ref()
+                        .is_some_and(|active| active.room == room_id.as_str())
+                    {
+                        members_changed = true;
+                    }
+                }
+                CoreEvent::NicknamesChanged { .. } => members_changed = true,
                 CoreEvent::SessionEnded { .. } => {
                     self.begin(client, None, ui).await?;
                     return Ok(());
@@ -468,6 +556,9 @@ impl State {
                 _ => {}
             }
         }
+        if members_changed && let Some(active) = &self.active {
+            ui.send(Update::MembersChanged(active.room.clone())).await?;
+        }
         if rooms_dirty && let Some(list) = &self.rooms {
             ui.send(Update::Rooms(view::rooms(&list.rooms))).await?;
         }
@@ -508,6 +599,8 @@ async fn drive(client: &mut Client, commands: Receiver<Command>, ui: Sender<Upda
                     Command::Logout => "logout",
                     Command::Select(_) | Command::Focus { .. } => "select",
                     Command::Search(_) => "search",
+                    Command::Read {..} => "read",
+                    Command::Members(_) | Command::Presence {..} => "members",
                     Command::Older => "older",
                     Command::OpenImage { .. } => "image",
                     Command::AttachImage { .. } => "upload",
@@ -544,11 +637,13 @@ mod tests {
         let mut client = Client::open(dir.path()).unwrap();
         let (ui, updates) = async_channel::bounded(4);
         let mut state = State {
+            lookup: Default::default(),
             search: Default::default(),
             account_id: None,
             locked: false,
             rooms: None,
             images: Default::default(),
+            receipts: Default::default(),
             active: Some(Timeline {
                 focus: None,
                 room: "!example:localhost".into(),

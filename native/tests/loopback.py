@@ -110,6 +110,23 @@ def prepare(work, port):
     members = request(port, path + "/joined_members", token=alice["access_token"])["joined"]
     if set(members) != {alice["user_id"], bob["user_id"]}:
         raise RuntimeError("Expected both disposable users in the room")
+    # A separate unencrypted room exercises bridge role lookup when the initial
+    # sliding-sync room row has no bridge metadata. No actual bridge is contacted.
+    bridge = request(port, "v3/createRoom", {
+        "name": "Role mapping",
+        "preset": "private_chat",
+        "creation_content": {"m.federate": False},
+        "invite": [bob["user_id"]],
+        "power_level_content_override": {
+            "users": {alice["user_id"]: 100, bob["user_id"]: 75}
+        },
+        "initial_state": [{
+            "type": "m.bridge", "state_key": "pylon",
+            "content": {"protocol": {"displayname": "Matrix Pylon", "id": "pylon"}},
+        }],
+    }, alice["access_token"])["room_id"]
+    request(port, "v3/rooms/" + quote(bridge, safe="") + "/join", {}, bob["access_token"])
+    (work / "bridge.txt").write_text(bridge)
     # Remove the setup devices before the real clients exchange keys.
     for account in (alice, bob):
         request(port, "v3/logout", {}, account["access_token"])

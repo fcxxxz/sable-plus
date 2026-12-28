@@ -1,6 +1,8 @@
+mod drawer;
 mod history;
 mod images;
 mod login;
+mod members;
 mod style;
 mod timeline;
 mod workspace;
@@ -17,6 +19,7 @@ use gpui_component::{
 };
 use sable_plus_native::bridge::{Command, Line, Room, Update};
 
+use drawer::Panel;
 use login::Login;
 pub use style::Assets;
 use style::*;
@@ -38,6 +41,7 @@ pub struct Desktop {
     tx: Sender<Command>,
     screen: Screen,
     next_search: u64,
+    reading: Option<(String, String, Task<()>)>,
     issue: Option<(&'static str, String)>,
 }
 
@@ -81,12 +85,15 @@ impl Desktop {
             tx,
             screen: Screen::Restoring,
             next_search: 0,
+            reading: None,
             issue: None,
         }
     }
 
     fn command(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
-        self.issue = None;
+        if !matches!(cmd, Command::Members(_) | Command::Presence { .. }) {
+            self.issue = None;
+        }
         if let Err(error) = self.tx.try_send(cmd) {
             match error {
                 async_channel::TrySendError::Closed(_) => self.disconnected(window, cx),
@@ -109,6 +116,9 @@ impl Desktop {
                         Command::Login { .. } => "login",
                         Command::Logout => "logout",
                         Command::Select(_) | Command::Focus { .. } => "select",
+                        Command::Members(_) => "members",
+                        Command::Presence { .. } => "presence",
+                        Command::Read { .. } => "read",
                         Command::Older => "older",
                         Command::AttachImage { .. } => "upload",
                         Command::Send { .. } => "send",
@@ -158,6 +168,25 @@ impl Desktop {
                 self.screen = Screen::Fatal(message);
                 self.issue = None;
             }
+            Update::Members { room, members } => {
+                self.members_loaded(Some(&room), Ok(members), window, cx)
+            }
+            Update::MembersChanged(room) => self.refresh_members(&room, false, window, cx),
+            Update::Presence { user, presence } => {
+                if let Screen::Chat(chat) = &mut self.screen {
+                    chat.members.update_presence(user, presence);
+                    if chat.drawer.active != Some(Panel::Members) {
+                        return;
+                    }
+                }
+            }
+            Update::Failed {
+                action: "members",
+                message,
+            } => self.members_loaded(None, Err(message), window, cx),
+            Update::Failed {
+                action: "presence", ..
+            } => return,
             Update::Failed { action, message } => {
                 match &mut self.screen {
                     Screen::Fatal(_) => return,
@@ -187,6 +216,56 @@ impl Desktop {
             }
         }
         cx.notify();
+    }
+
+    fn read_target(&self, window: &Window) -> Option<(&str, &str)> {
+        let Screen::Chat(chat) = &self.screen else {
+            return None;
+        };
+        let width = window.viewport_size().width;
+        if !window.is_window_active()
+            || chat.locked
+            || chat.signing_out
+            || chat.stopped
+            || (workspace::sidebar_width(width).is_none() && chat.show_list)
+            || (chat.drawer.active.is_some() && chat.drawer.split_width(width).is_none())
+        {
+            return None;
+        }
+        let selected = chat.selected.as_ref()?;
+        if !chat
+            .rooms
+            .iter()
+            .any(|room| room.id == selected.id && room.unread > 0)
+        {
+            return None;
+        }
+        Some((&selected.id, selected.read_target()?))
+    }
+
+    fn observe_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((room, event)) = self.read_target(window) else {
+            self.reading = None;
+            return;
+        };
+        if self
+            .reading
+            .as_ref()
+            .is_some_and(|(r, e, _)| r == room && e == event)
+        {
+            return;
+        }
+        let (room, event) = (room.to_owned(), event.to_owned());
+        let (r, e) = (room.clone(), event.clone());
+        let task = cx.spawn_in(window, async move |view, cx| {
+            Timer::after(std::time::Duration::from_millis(550)).await;
+            let _ = view.update_in(cx, |this, window, _| {
+                if this.read_target(window) == Some((r.as_str(), e.as_str())) {
+                    let _ = this.tx.try_send(Command::Read { room: r, event: e });
+                }
+            });
+        });
+        self.reading = Some((room, event, task));
     }
 
     fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -241,6 +320,7 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.observe_reading(window, cx);
         let alert = self.alert(cx);
         let width = window.viewport_size().width;
         let page = match &self.screen {

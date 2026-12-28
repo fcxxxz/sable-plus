@@ -114,6 +114,20 @@ impl Conversation {
         self.latest();
     }
 
+    pub fn read_target(&self) -> Option<&str> {
+        if self.context.is_some()
+            || self.loading
+            || self.unavailable
+            || self.scroll.logical_scroll_top().item_ix < self.scroll.item_count()
+        {
+            return None;
+        }
+        self.lines
+            .iter()
+            .rev()
+            .find_map(|line| line.event.as_deref())
+    }
+
     pub fn latest(&self) {
         self.scroll.reset(self.lines.len() + 1);
     }
@@ -177,7 +191,7 @@ impl Conversation {
         window: &Window,
         cx: &mut Context<Desktop>,
     ) -> Div {
-        let compact = chat.history.timeline_width(window.viewport_size().width) < px(540.);
+        let compact = chat.drawer.timeline_width(window.viewport_size().width) < px(540.);
         let t = cx.theme().colors;
         let id = room.id.clone();
         let name = title(room.name.clone(), 17., cx)
@@ -224,6 +238,11 @@ impl Conversation {
             })
             .child(avatar(&room.name, &id, 38., cx))
             .child(col().min_w_0().flex_1().gap_1().child(name).child(metadata))
+            .child(
+                tool("room-members", "members", "查看房间成员")
+                    .disabled(chat.stopped || chat.signing_out)
+                    .on_click(cx.listener(|this, _, w, cx| this.show_members(w, cx))),
+            )
             .child(
                 history::open_button("search-here", cx).disabled(chat.stopped || chat.signing_out),
             )
@@ -298,7 +317,7 @@ impl Conversation {
         // GPUI's variable-height list measures rows with min-content constraints.
         // Give each bubble an explicit width using the same font as its label.
         let width = window.viewport_size().width;
-        let panel = chat.history.timeline_width(width);
+        let panel = chat.drawer.timeline_width(width);
         let max_width = ((panel - px(40.)) * 0.78).clamp(px(140.), px(740.));
         let min_width = if line.image { px(135.) } else { px(40.) };
         let measured = window
