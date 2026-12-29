@@ -155,18 +155,30 @@ impl Client {
     }
 
     pub async fn older(&self, subscription: SubscriptionId) -> Result<bool> {
-        self.core
-            .run(PaginateParams {
-                subscription,
-                direction: PaginationDirection::Backward,
-                count: 40,
-            })
-            .await
-            .map(|result| result.reached_end)
-            .map_err(failure)
+        Self::load_older(&self.core, subscription).await
+    }
+
+    pub(crate) async fn load_older(core: &Arc<Core>, subscription: SubscriptionId) -> Result<bool> {
+        core.run(PaginateParams {
+            subscription,
+            direction: PaginationDirection::Backward,
+            count: 40,
+        })
+        .await
+        .map(|result| result.reached_end)
+        .map_err(failure)
     }
 
     pub async fn send(&self, room: &str, body: String) -> Result<()> {
+        self.send_text(room, body, None).await
+    }
+
+    pub(crate) async fn send_text(
+        &self,
+        room: &str,
+        body: String,
+        in_reply_to: Option<sable_core::ruma::OwnedEventId>,
+    ) -> Result<()> {
         let content = sable_model::markdown::markdown_to_content(&body, &[], None);
         ensure!(!content.body.trim().is_empty(), "不能发送空消息");
         self.core
@@ -176,7 +188,7 @@ impl Client {
                 formatted: content.formatted_body,
                 kind: Default::default(),
                 thread_root: None,
-                in_reply_to: None,
+                in_reply_to,
                 mentions: vec![],
                 // A typed @room must not notify the whole group without confirmation.
                 mentions_room: false,

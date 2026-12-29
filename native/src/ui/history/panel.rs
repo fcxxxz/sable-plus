@@ -209,6 +209,8 @@ impl History {
         let fill = if selected { t.accent } else { t.list_hover };
         col()
             .id(("result", index))
+            .tab_index(9)
+            .focus(move |s| s.bg(t.accent))
             .gap_1()
             .w_full()
             .flex_none()
@@ -264,14 +266,16 @@ impl History {
             .p_4()
             .items_center()
             .justify_center();
-        if self.results.pending.is_some() {
+        if self.results.page().is_none() && self.results.pending.is_some() {
             return center.child(Spinner::new().color(t.link)).child(label(
                 "正在搜索…",
                 14.,
                 t.muted_foreground,
             ));
         }
-        if let Some((page, message)) = &self.results.error {
+        if self.results.page().is_none()
+            && let Some((page, message)) = &self.results.error
+        {
             let page = *page;
             return center
                 .child(label(message.clone(), 14., t.foreground))
@@ -281,7 +285,7 @@ impl History {
                         .on_click(cx.listener(move |this, _, w, cx| this.run_search(page, w, cx))),
                 );
         }
-        let Some(page) = &self.results.page else {
+        let Some(page) = self.results.page() else {
             return center
                 .child(icon("search", 26., t.muted_foreground))
                 .child(label(
@@ -300,7 +304,15 @@ impl History {
                 ));
         };
         if page.hits.is_empty() {
-            return center.child(label("没有匹配的消息", 14., t.muted_foreground));
+            return center.child(label(
+                if page.index == 0 {
+                    "没有匹配的消息"
+                } else {
+                    "本页没有新的匹配消息"
+                },
+                14.,
+                t.muted_foreground,
+            ));
         }
         let query = self.query.read(cx).value();
         let entries = col()
@@ -337,7 +349,7 @@ impl History {
                     .small()
                     .disabled(index == 0 || locked)
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        this.run_search(index.saturating_sub(1), w, cx)
+                        this.change_page(index.saturating_sub(1), w, cx)
                     })),
             )
             .child(label(
@@ -351,7 +363,7 @@ impl History {
                     .small()
                     .disabled(!page.more || locked)
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        this.run_search(index.saturating_add(1), w, cx)
+                        this.change_page(index.saturating_add(1), w, cx)
                     })),
             )
     }
@@ -365,7 +377,37 @@ impl History {
             .on_action(cx.listener(|this, _: &OpenSearchResult, w, cx| this.jump_to_first(w, cx)))
             .child(self.controls(chat, cx))
             .child(self.body(chat, cx))
-            .when_some(self.results.page.as_ref(), |s, page| {
+            .when_some(self.results.page(), |s, page| {
+                let s = if let Some((retry, message)) = &self.results.error {
+                    let retry = *retry;
+                    s.child(
+                        row()
+                            .flex_none()
+                            .gap_2()
+                            .px_4()
+                            .py_1()
+                            .child(
+                                label(message.clone(), 13., cx.theme().danger)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                            .child(Button::new("retry-page").small().label("重试").on_click(
+                                cx.listener(move |this, _, w, cx| this.run_search(retry, w, cx)),
+                            )),
+                    )
+                } else if self.results.stale && self.results.pending.is_none() {
+                    s.child(
+                        Button::new("refresh-results")
+                            .ghost()
+                            .small()
+                            .icon(Icon::default().path("refresh"))
+                            .label("索引已更新，刷新结果")
+                            .on_click(cx.listener(|this, _, w, cx| this.run_search(0, w, cx))),
+                    )
+                } else {
+                    s
+                };
                 s.child(self.pager(page, cx))
             })
     }
@@ -376,7 +418,7 @@ impl Desktop {
         let Screen::Chat(chat) = &mut self.screen else {
             return;
         };
-        let repeat = chat.history.results.page.is_some() && !chat.history.server;
+        let repeat = chat.history.results.page().is_some() && !chat.history.server;
         chat.history.clear_results();
         if repeat {
             self.run_search(0, window, cx);

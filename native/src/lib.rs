@@ -1,7 +1,12 @@
 #![recursion_limit = "512"]
 pub mod bridge;
 pub mod client;
+mod edit_source;
+mod forwarding;
 mod media;
 pub mod members;
+mod messages;
+pub mod rich;
 pub mod search;
-mod view;
+pub mod syntax;
+pub mod view;

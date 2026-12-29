@@ -18,6 +18,7 @@ fn item(id: &str, sender: &str, reply: Option<ReplyView>) -> TimelineItemView {
     };
     TimelineItemView {
         id: id.to_owned(),
+        revision: None,
         row: content.row_kind(),
         forwardable: content.forwardable(),
         redactable: content.redactable(),

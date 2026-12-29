@@ -722,6 +722,33 @@ pub struct ForwardParams {
     pub persona: Option<PerMessageProfileView>,
 }
 
+/// Rust-only forwarding operation. A confirmation is valid for the visible
+/// revision and target it described, including the decision to allow plaintext.
+#[derive(Debug, Deserialize)]
+pub struct CheckedForwardParams {
+    pub message: ForwardParams,
+    pub revision: Option<OwnedEventId>,
+    pub allow_plaintext: bool,
+}
+
+impl SessionHandler for CheckedForwardParams {
+    type Ok = ();
+
+    async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
+        let message = &self.message;
+        session
+            .forward_checked(
+                &message.room_id,
+                &message.event_id,
+                &message.to_room_id,
+                message.persona.as_ref(),
+                message.include_metadata.unwrap_or(true),
+                Some(&self),
+            )
+            .await
+    }
+}
+
 impl SessionHandler for ForwardParams {
     type Ok = ();
 

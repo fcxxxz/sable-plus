@@ -420,6 +420,7 @@ impl TimelineItemView {
     const fn bare(id: String, timestamp: u64, content: TimelineItemContentView) -> Self {
         Self {
             id,
+            revision: None,
             row: content.row_kind(),
             forwardable: content.forwardable(),
             redactable: content.redactable(),
@@ -551,6 +552,10 @@ pub(crate) async fn standalone_item(
     }
 
     let mut item = TimelineItemView {
+        revision: latest
+            .as_ref()
+            .and_then(TimelineEvent::event_id)
+            .map(ToOwned::to_owned),
         event_id: Some(event_id.clone()),
         is_own,
         sender_name,
@@ -644,6 +649,7 @@ pub fn timeline_item(
                 forwardable: content.forwardable(),
                 redactable: content.redactable(),
                 visibility,
+                revision: latest_edit_id(event),
                 event_id: event.event_id().map(ToOwned::to_owned),
                 transaction_id: event.transaction_id().map(ToString::to_string),
                 send_state: event.send_state().map(send_state),

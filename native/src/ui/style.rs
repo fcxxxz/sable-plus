@@ -25,6 +25,9 @@ impl AssetSource for Assets {
             "icons/circle-x.svg" => {
                 stroke!("M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M9 9l6 6M15 9l-6 6")
             }
+            "icons/circle-check.svg" => {
+                stroke!("M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M7.5 12l3 3 6-6")
+            }
             "icons/check.svg" => stroke!("M4 12l5 5 11-11"),
             "icons/loader.svg" => stroke!("M21 12a9 9 0 1 1-9-9"),
             "server" => stroke!(
@@ -48,13 +51,34 @@ impl AssetSource for Assets {
             ),
             "send" => stroke!("M3 10L21 3l-7 18-3-8-8-3ZM11 13L21 3"),
             "search" => stroke!("M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0M15 15l6 6"),
-            "close" => stroke!("M6 6l12 12M18 6L6 18"),
+            "close" | "icons/close.svg" => stroke!("M6 6l12 12M18 6L6 18"),
             "refresh" => stroke!("M20 10a8 8 0 1 0 0 5M20 4v6h-6"),
             "logout" => stroke!("M10 4H5q-2 0-2 2v12q0 2 2 2h5M9 12h12M16 7l5 5-5 5"),
             "older" => stroke!("M4 10a8 8 0 1 1 1 7M4 5v5h5M12 8v5l3 2"),
             "copy" => {
                 stroke!("M8 8h11q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2ZM5 16q-2 0-2-2V5q0-2 2-2h9q2 0 2 2")
             }
+            "reply" => stroke!("M10 5L3 12l7 7v-4c5 0 9 1 11 5 0-8-4-11-11-11Z"),
+            "forward" => stroke!("M14 5l7 7-7 7v-4c-5 0-9 1-11 5 0-8 4-11 11-11Z"),
+            "edit" => stroke!("M4 15L16 3q1-1 2 0l3 3q1 1 0 2L9 20l-6 1ZM14 5l5 5M13 21h8"),
+            "reaction" => {
+                stroke!("M21 12a9 9 0 1 1-9-9M8.5 10v.5M15.5 10v.5M8 14q4 5 8 0M18 2v6M15 5h6")
+            }
+            "more" => stroke!(
+                "M4.5 12a.75.75 0 1 0 1.5 0 .75.75 0 1 0-1.5 0M11.25 12a.75.75 0 1 0 1.5 0 .75.75 0 1 0-1.5 0M18 12a.75.75 0 1 0 1.5 0 .75.75 0 1 0-1.5 0"
+            ),
+            "link" => stroke!(
+                "M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"
+            ),
+            "line-numbers" => stroke!(
+                "M3 5l1-1v5M3 9h2M3 15a1.5 1.5 0 0 1 3 0c0 1-3 3-3 4h3M10 6h11M10 12h11M10 18h11"
+            ),
+            "wrap" => stroke!("M3 5h18M3 11h14a3.5 3.5 0 0 1 0 7h-5M15 15l-3 3 3 3M3 18h4"),
+            "up" => stroke!("M12 20V4M5 11l7-7 7 7"),
+            "select" => stroke!(
+                "M4 6a2 2 0 0 1 2-2h8M20 11v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6M9 11l3 3 9-10"
+            ),
+            "trash" => stroke!("M3 6h18M9 6V3h6v3M5 6l1 13q0 2 2 2h8q2 0 2-2l1-13M10 10v7M14 10v7"),
             "photo" => stroke!(
                 "M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM3 17l5-5 4 4 4-5 5 6M13 8h1"
             ),

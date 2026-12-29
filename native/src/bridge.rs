@@ -14,9 +14,11 @@ use sable_core::{
 };
 use tokio::sync::oneshot;
 
+pub use crate::forwarding::{ForwardConfirmation, ForwardFailure, ForwardReport, ForwardRequest};
 pub use crate::members::{Member, Presence};
+pub use crate::messages::Version;
 pub use crate::search::{SearchHit, SearchOrder, SearchRequest};
-pub use crate::view::{Line, Room};
+pub use crate::view::{Line, Quote, Reaction, Room};
 use crate::{
     client::{Client, apply_diffs, failure},
     view,
@@ -51,6 +53,45 @@ pub enum Command {
         room: String,
         body: String,
     },
+    Reply {
+        room: String,
+        event: String,
+        body: String,
+    },
+    Edit {
+        room: String,
+        revision: Option<String>,
+        event: String,
+        body: String,
+    },
+    React {
+        room: String,
+        event: String,
+        key: String,
+    },
+    Redact {
+        room: String,
+        event: String,
+        reason: Option<String>,
+    },
+    History {
+        room: String,
+        event: String,
+    },
+    RetrySend {
+        room: String,
+        transaction: String,
+    },
+    Discard {
+        room: String,
+        transaction: String,
+    },
+    Forward(ForwardRequest),
+    OpenInline {
+        room: String,
+        id: String,
+        source: String,
+    },
     OpenImage {
         room: String,
         id: String,
@@ -79,6 +120,7 @@ pub enum Update {
     },
     MembersChanged(String),
     Status(String),
+    SearchCoverageChanged,
     SearchResults {
         token: u64,
         hits: Vec<SearchHit>,
@@ -90,12 +132,24 @@ pub enum Update {
     Timeline {
         room: String,
         lines: Vec<Line>,
+        loading: bool,
         reached_start: bool,
     },
     Sent {
         room: String,
         body: String,
     },
+    Edited {
+        room: String,
+        event: String,
+        body: String,
+    },
+    History {
+        room: String,
+        event: String,
+        versions: Vec<Version>,
+    },
+    Forwarded(ForwardReport),
     AttachmentQueued {
         room: String,
     },
@@ -184,7 +238,44 @@ fn run(
     result
 }
 
+// Keep a single in-flight future per operation. A select! loser keeps
+// its progress, while replacing a query, subscription or session drops all
+// associated work. No detached job can deliver data after logout.
+struct Job<T>(Option<std::pin::Pin<Box<dyn Future<Output = T>>>>);
+
+impl<T> Default for Job<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> Job<T> {
+    fn start(&mut self, work: impl Future<Output = T> + 'static) {
+        self.0 = Some(Box::pin(work));
+    }
+
+    fn busy(&self) -> bool {
+        self.0.is_some()
+    }
+
+    async fn finish(&mut self) -> T {
+        let Some(work) = self.0.as_mut() else {
+            return std::future::pending().await;
+        };
+        let result = work.await;
+        self.0 = None;
+        result
+    }
+}
+
+fn should_prefill(focus: Option<&str>, visible: usize) -> bool {
+    focus.is_none() && visible < 20
+}
+
 struct Timeline {
+    pagination: Job<Result<bool>>,
+    rich: crate::rich::Cache,
+    permissions: Option<sable_core::protocol::RoomPermissionsView>,
     focus: Option<String>,
     room: String,
     snapshot: SubscribeOk,
@@ -192,10 +283,64 @@ struct Timeline {
 }
 
 impl Timeline {
-    fn update(&self) -> Update {
+    fn older(&mut self, client: &Client) {
+        if !self.reached_start && !self.pagination.busy() {
+            let core = client.core.clone();
+            let subscription = self.snapshot.subscription;
+            self.pagination
+                .start(async move { Client::load_older(&core, subscription).await });
+        }
+    }
+
+    async fn ready(active: &mut Option<Self>) -> Result<Update> {
+        let Some(active) = active else {
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            result = active.pagination.finish() => active.reached_start |= result?,
+            _ = active.rich.finish() => (),
+        }
+        Ok(active.update())
+    }
+
+    fn event(&self, id: &str) -> Result<&sable_core::protocol::TimelineItemView> {
+        self.snapshot
+            .items
+            .iter()
+            .find(|item| {
+                item.event_id
+                    .as_ref()
+                    .is_some_and(|event| event.as_str() == id)
+                    && !view::removed(item)
+            })
+            .context("该消息已不在当前时间线，请重新选择")
+    }
+
+    fn update(&mut self) -> Update {
+        let present = self
+            .snapshot
+            .items
+            .iter()
+            .filter_map(view::formatted)
+            .collect();
+        self.rich.prune(&present);
+        let room_id = sable_core::ruma::RoomId::parse(&self.room).ok();
         Update::Timeline {
             room: self.room.clone(),
-            lines: self.snapshot.items.iter().filter_map(view::line).collect(),
+            lines: self
+                .snapshot
+                .items
+                .iter()
+                .filter_map(|item| {
+                    view::line(
+                        &mut self.rich,
+                        item,
+                        room_id.as_deref(),
+                        self.permissions.as_ref(),
+                    )
+                })
+                .collect(),
+            loading: self.pagination.busy(),
             reached_start: self.reached_start,
         }
     }
@@ -205,6 +350,9 @@ impl Timeline {
 struct State {
     lookup: crate::members::Lookup,
     search: crate::search::Search,
+    coverage: Option<sable_core::protocol::SearchCoverageView>,
+    searching: Job<(crate::search::Search, Update)>,
+    forwarding: Job<ForwardReport>,
     account_id: Option<String>,
     locked: bool,
     rooms: Option<SubscribeRoomListOk>,
@@ -214,6 +362,24 @@ struct State {
 }
 
 impl State {
+    fn active_room(&self, room: &str) -> Result<&Timeline> {
+        self.active
+            .as_ref()
+            .filter(|timeline| timeline.room == room)
+            .context("会话已切换，请重新选择")
+    }
+
+    fn writable(&self, room: &str) -> Result<&Timeline> {
+        ensure!(!self.locked, "账号已锁定");
+        self.active_room(room)
+    }
+
+    fn live(&self, room: &str) -> Result<&Timeline> {
+        let active = self.writable(room)?;
+        ensure!(active.focus.is_none(), "请先返回实时会话");
+        Ok(active)
+    }
+
     fn active_is(&self, id: SubscriptionId) -> bool {
         self.active
             .as_ref()
@@ -263,22 +429,93 @@ impl State {
         focus: Option<String>,
         ui: &Sender<Update>,
     ) -> Result<()> {
-        let snapshot = client.subscribe_at(&room, focus.as_deref()).await?;
+        let (snapshot, permissions) = tokio::join!(
+            client.subscribe_at(&room, focus.as_deref()),
+            client.permissions(&room)
+        );
+        let snapshot = snapshot?;
         if self.active.as_ref().is_none_or(|t| t.room != room) {
             self.lookup = Default::default();
         }
-        let next = Timeline {
+        let mut next = Timeline {
+            pagination: Job::default(),
+            rich: Default::default(),
+            permissions: permissions.ok(),
             focus,
             room,
             snapshot,
             reached_start: false,
         };
-        let update = next.update();
+        // Sliding Sync can seed a room with just its last message. Show it
+        // immediately, then request one bounded history page in the background.
+        let mut update = next.update();
+        if let Update::Timeline { lines, loading, .. } = &mut update
+            && should_prefill(next.focus.as_deref(), lines.len())
+        {
+            next.older(client);
+            *loading = true;
+        }
         if let Some(old) = self.active.replace(next) {
             let _ = client.unsubscribe(old.snapshot.subscription).await;
         }
         ui.send(update).await?;
         Ok(())
+    }
+
+    fn media_source(&self, room: &str, id: &str, inline: Option<String>) -> Result<String> {
+        let active = self.active_room(room)?;
+        let item = active
+            .snapshot
+            .items
+            .iter()
+            .find(|item| item.id == id && !view::removed(item))
+            .context("图片已被移除")?;
+        if let Some(source) = inline {
+            ensure!(
+                view::formatted(item).is_some_and(|html| crate::rich::inline_image(html, &source)),
+                "当前消息不包含此图片"
+            );
+            return Ok(source);
+        }
+        let sable_core::protocol::TimelineItemContentView::Image { source, size, .. } =
+            &item.content
+        else {
+            anyhow::bail!("图片不可用");
+        };
+        ensure!(
+            size.is_none_or(|size| size <= 100 * 1024 * 1024),
+            "图片超过 100 MiB"
+        );
+        Ok(source.clone())
+    }
+
+    fn show_image(&mut self, client: &Client, source: String, ui: &Sender<Update>) -> Result<()> {
+        let directory = profile()?.join("temporary-viewed-images");
+        let core = client.core.clone();
+        let ui = ui.clone();
+        while self.images.try_join_next().is_some() {}
+        self.images.spawn(async move {
+            if let Err(error) = crate::media::open_image(core, source, directory).await {
+                let _ = ui
+                    .send(Update::Failed {
+                        action: "image",
+                        message: error.to_string(),
+                    })
+                    .await;
+            }
+        });
+        Ok(())
+    }
+
+    async fn background(&mut self) -> Result<Update> {
+        tokio::select! {
+            result = Timeline::ready(&mut self.active) => result,
+            (search, update) = self.searching.finish() => {
+                self.search = search;
+                Ok(update)
+            }
+            report = self.forwarding.finish() => Ok(Update::Forwarded(report)),
+        }
     }
 
     async fn command(
@@ -360,99 +597,151 @@ impl State {
                     .rooms
                     .as_ref()
                     .map_or(&[][..], |list| list.rooms.as_slice());
-                let (hits, more, error) =
-                    match self.search.page(&client.core, &request, rooms).await {
+                let query = crate::search::Query::new(&request, rooms);
+                let mut search = self.search.clone();
+                let core = client.core.clone();
+                self.searching.start(async move {
+                    let page = match query {
+                        Ok(query) => search.execute(&core, query, request.page).await,
+                        Err(error) => Err(error),
+                    };
+                    let (hits, more, error) = match page {
                         Ok((hits, more)) => (hits, more, None),
                         Err(error) => (vec![], false, Some(error.to_string())),
                     };
-                ui.send(Update::SearchResults {
-                    token: request.token,
-                    hits,
-                    more,
-                    error,
-                })
-                .await?;
+                    (
+                        search,
+                        Update::SearchResults {
+                            token: request.token,
+                            hits,
+                            more,
+                            error,
+                        },
+                    )
+                });
             }
             Command::Older => {
                 let active = self.active.as_mut().context("请先选择会话")?;
-                if !active.reached_start {
-                    active.reached_start = client.older(active.snapshot.subscription).await?;
-                }
+                active.older(client);
                 ui.send(active.update()).await?;
             }
             Command::OpenImage { room, id } => {
-                let active = self
-                    .active
-                    .as_ref()
-                    .filter(|active| active.room == room)
-                    .context("会话已切换")?;
-                let item = active
-                    .snapshot
-                    .items
-                    .iter()
-                    .find(|item| item.id == id && item.redacted_on_ban != Some(true))
-                    .context("图片已被移除")?;
-                let sable_core::protocol::TimelineItemContentView::Image { source, size, .. } =
-                    &item.content
-                else {
-                    anyhow::bail!("图片不可用");
-                };
-                ensure!(
-                    size.is_none_or(|size| size <= 100 * 1024 * 1024),
-                    "图片超过 100 MiB"
-                );
-                let directory = profile()?.join("temporary-viewed-images");
-                let core = client.core.clone();
-                let source = source.clone();
-                let ui = ui.clone();
-                while self.images.try_join_next().is_some() {}
-                self.images.spawn(async move {
-                    if let Err(error) = crate::media::open_image(core, source, directory).await {
-                        let _ = ui
-                            .send(Update::Failed {
-                                action: "image",
-                                message: error.to_string(),
-                            })
-                            .await;
-                    }
-                });
+                let source = self.media_source(&room, &id, None)?;
+                self.show_image(client, source, ui)?;
+            }
+            Command::OpenInline { room, id, source } => {
+                let source = self.media_source(&room, &id, Some(source))?;
+                self.show_image(client, source, ui)?;
             }
             Command::AttachImage { room, path } => {
-                ensure!(
-                    self.active
-                        .as_ref()
-                        .is_some_and(|active| active.room == room),
-                    "会话已切换，请重新选择图片"
-                );
-                ensure!(!self.locked, "账号已锁定");
-                ensure!(
-                    self.active
-                        .as_ref()
-                        .is_some_and(|active| active.focus.is_none()),
-                    "请先返回实时会话"
-                );
+                self.live(&room)?;
                 client.send_image(&room, path).await?;
                 ui.send(Update::AttachmentQueued { room }).await?;
             }
             Command::Send { room, body } => {
-                ensure!(
-                    self.active
-                        .as_ref()
-                        .is_some_and(|active| active.room == room),
-                    "会话已切换，请检查发送目标"
-                );
-                ensure!(!self.locked, "账号已锁定");
-                ensure!(
-                    self.active
-                        .as_ref()
-                        .is_some_and(|active| active.focus.is_none()),
-                    "请先返回实时会话"
-                );
+                self.live(&room)?;
                 client.send(&room, body.clone()).await?;
                 ui.send(Update::Sent { room, body }).await?;
             }
+            Command::Reply { room, event, body } => {
+                self.live(&room)?;
+                client.reply(&room, &event, body.clone()).await?;
+                ui.send(Update::Sent { room, body }).await?;
+            }
+            Command::Edit {
+                room,
+                event,
+                body,
+                revision,
+            } => {
+                let timeline = self.writable(&room)?;
+                let item = timeline.event(&event)?;
+                ensure!(
+                    timeline.permissions.as_ref().is_some_and(|p| p.can_post),
+                    "没有编辑权限"
+                );
+                ensure!(
+                    item.revision.as_ref().map(|id| id.as_str()) == revision.as_deref(),
+                    "原消息已更改，请重新编辑"
+                );
+                client.edit(&room, item, body.clone()).await?;
+                ui.send(Update::Edited { room, event, body }).await?;
+            }
+            Command::React { room, event, key } => {
+                let timeline = self.writable(&room)?;
+                let item = timeline.event(&event)?;
+                let user = client.core.user_id().context("请重新登录")?;
+                let removing = item
+                    .reactions
+                    .iter()
+                    .any(|reaction| reaction.key == key && reaction.senders.contains(&user));
+                ensure!(
+                    timeline.permissions.as_ref().is_some_and(|p| if removing {
+                        p.can_redact_own
+                    } else {
+                        p.can_react
+                    }),
+                    "没有回应权限"
+                );
+                client
+                    .react(&room, item, key, Some(timeline.snapshot.subscription))
+                    .await?;
+            }
+            Command::Redact {
+                room,
+                event,
+                reason,
+            } => {
+                let item = self.writable(&room)?.event(&event)?;
+                client.redact(&room, item, reason).await?;
+            }
+            Command::History { room, event } => {
+                self.active_room(&room)?.event(&event)?;
+                let versions = client.history(&room, &event).await?;
+                ui.send(Update::History {
+                    room,
+                    event,
+                    versions,
+                })
+                .await?;
+            }
+            Command::RetrySend { room, transaction } => {
+                self.resolve_failure(client, &room, &transaction, true)
+                    .await?
+            }
+            Command::Discard { room, transaction } => {
+                self.resolve_failure(client, &room, &transaction, false)
+                    .await?
+            }
+            Command::Forward(request) => {
+                let active = self.writable(&request.room)?;
+                let rooms = view::rooms(&self.rooms.as_ref().context("会话列表尚未同步")?.rooms);
+                ensure!(!self.forwarding.busy(), "正在转发，请稍候");
+                let batch =
+                    crate::forwarding::Batch::prepare(&request, &rooms, &active.snapshot.items)?;
+                let core = client.core.clone();
+                self.forwarding
+                    .start(async move { batch.send(&core).await });
+            }
         }
         Ok(())
+    }
+
+    async fn resolve_failure(
+        &self,
+        client: &Client,
+        room: &str,
+        transaction: &str,
+        retry: bool,
+    ) -> Result<()> {
+        let item = self
+            .live(room)?
+            .snapshot
+            .items
+            .iter()
+            .find(|item| item.transaction_id.as_deref() == Some(transaction))
+            .context("消息已不在发送队列中")?;
+        client.resolve_failed(room, item, retry).await
     }
 
     async fn events(
@@ -464,6 +753,7 @@ impl State {
         let (mut rooms_dirty, mut timeline_dirty) = (false, false);
         let mut event = Some(first);
         let mut members_changed = false;
+        let mut permissions_changed = false;
         for _ in 0..128 {
             let Some(current) = event.take().or_else(|| client.events.try_recv().ok()) else {
                 break;
@@ -484,8 +774,22 @@ impl State {
                     })
                     .await?;
                 }
+                CoreEvent::SearchCoverage { coverage } if self.account_id.is_some() => {
+                    if self.coverage.replace(coverage) != Some(coverage) {
+                        ui.send(Update::SearchCoverageChanged).await?;
+                    }
+                }
+                CoreEvent::PowerLevelsChanged { room_id } => {
+                    if self
+                        .active
+                        .as_ref()
+                        .is_some_and(|a| a.room == room_id.as_str())
+                    {
+                        permissions_changed = true;
+                        members_changed = true;
+                    }
+                }
                 CoreEvent::MembersChanged { room_id, .. }
-                | CoreEvent::PowerLevelsChanged { room_id }
                 | CoreEvent::ProfileChanged { room_id, .. } => {
                     if self
                         .active
@@ -556,13 +860,17 @@ impl State {
                 _ => {}
             }
         }
+        if permissions_changed && let Some(active) = &mut self.active {
+            active.permissions = client.permissions(&active.room).await.ok();
+            timeline_dirty = true;
+        }
         if members_changed && let Some(active) = &self.active {
             ui.send(Update::MembersChanged(active.room.clone())).await?;
         }
         if rooms_dirty && let Some(list) = &self.rooms {
             ui.send(Update::Rooms(view::rooms(&list.rooms))).await?;
         }
-        if timeline_dirty && let Some(active) = &self.active {
+        if timeline_dirty && let Some(active) = &mut self.active {
             ui.send(active.update()).await?;
         }
         Ok(())
@@ -602,13 +910,24 @@ async fn drive(client: &mut Client, commands: Receiver<Command>, ui: Sender<Upda
                     Command::Read {..} => "read",
                     Command::Members(_) | Command::Presence {..} => "members",
                     Command::Older => "older",
-                    Command::OpenImage { .. } => "image",
+                    Command::OpenImage { .. } | Command::OpenInline { .. } => "image",
                     Command::AttachImage { .. } => "upload",
-                    Command::Send { .. } => "send",
+                    Command::Send { .. } | Command::Reply {..} => "send",
+                    Command::Edit {..} => "edit",
+                    Command::React {..} => "react",
+                    Command::Redact {..} => "redact",
+                    Command::History {..} => "history",
+                    Command::RetrySend {..} => "retry-send",
+                    Command::Discard {..} => "discard",
+                    Command::Forward(_) => "forward",
                     Command::Retry | Command::Foreground(_) => "retry",
                 };
                 (action, state.command(client, command, &ui).await)
             }
+            result = state.background() => ("older", match result {
+                Ok(update) => ui.send(update).await.map_err(Into::into),
+                Err(error) => Err(error),
+            }),
             Some(event) = client.events.recv() => ("retry", state.events(client, event, &ui).await),
             _ = ui.closed() => break,
             else => break,
@@ -631,20 +950,49 @@ async fn drive(client: &mut Client, commands: Receiver<Command>, ui: Sender<Upda
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_short_live_timelines_need_initial_history() {
+        assert!(should_prefill(None, 0));
+        assert!(should_prefill(None, 1));
+        assert!(!should_prefill(None, 20));
+        assert!(!should_prefill(Some("$focused"), 1));
+    }
+
+    #[tokio::test]
+    async fn a_slow_search_can_be_superseded_without_blocking_other_jobs() {
+        let mut state = State::default();
+        let (send, recv) = oneshot::channel::<()>();
+        state.searching.start(async move {
+            let _ = recv.await;
+            (Default::default(), Update::Status("stale".into()))
+        });
+        state.forwarding.start(async {
+            ForwardReport {
+                room: "source".into(),
+                sent: 1,
+                failures: vec![],
+            }
+        });
+        assert!(matches!(state.background().await, Ok(Update::Forwarded(_))));
+        assert!(state.searching.busy());
+        state
+            .searching
+            .start(async { (Default::default(), Update::Status("latest".into())) });
+        assert!(send.send(()).is_err());
+        assert!(matches!(state.background().await, Ok(Update::Status(s)) if s == "latest"));
+        assert!(!state.searching.busy());
+    }
+
     #[tokio::test]
     async fn ignores_stale_subscriptions_even_when_room_ids_match() {
         let dir = tempfile::tempdir().unwrap();
         let mut client = Client::open(dir.path()).unwrap();
         let (ui, updates) = async_channel::bounded(4);
         let mut state = State {
-            lookup: Default::default(),
-            search: Default::default(),
-            account_id: None,
-            locked: false,
-            rooms: None,
-            images: Default::default(),
-            receipts: Default::default(),
             active: Some(Timeline {
+                pagination: Default::default(),
+                rich: Default::default(),
+                permissions: None,
                 focus: None,
                 room: "!example:localhost".into(),
                 snapshot: SubscribeOk {
@@ -654,6 +1002,7 @@ mod tests {
                 },
                 reached_start: false,
             }),
+            ..State::default()
         };
         let pagination = |id| CoreEvent::TimelinePagination {
             subscription: SubscriptionId(id),

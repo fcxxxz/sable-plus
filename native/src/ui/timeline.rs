@@ -1,12 +1,20 @@
+use super::draft::{ComposeMode, Draft};
+use super::menu::{MessageMenu, Operation};
 use super::*;
 use chrono::{DateTime, Datelike, Local};
+use gpui_component::menu::ContextMenuExt;
+use std::collections::HashSet;
 
 pub(super) struct Conversation {
     pub id: String,
     pub compose: Entity<InputState>,
     pub unavailable: bool,
     pub context: Option<String>,
-    lines: Vec<Line>,
+    pub(super) lines: Vec<Line>,
+    pub(super) mode: ComposeMode,
+    pub(super) selection: HashSet<String>,
+    pub(super) history_request: Option<String>,
+    pub(super) rich: rich::State,
     scroll: ListState,
     loading: bool,
     reached_start: bool,
@@ -56,25 +64,30 @@ fn day_label(stamp: DateTime<Local>) -> String {
 }
 
 impl Conversation {
-    pub fn new(id: String, draft: String, window: &mut Window, cx: &mut Context<Desktop>) -> Self {
-        let compose = Self::editor(draft, window, cx);
-        compose.update(cx, |s, cx| {
-            let end = s.text().offset_to_position(s.text().len());
-            s.set_cursor_position(end, window, cx);
-        });
+    pub fn new(id: String, draft: Draft, window: &mut Window, cx: &mut Context<Desktop>) -> Self {
+        let compose = Self::editor(draft.text, true, window, cx);
         Self {
             id,
             compose,
             unavailable: false,
             context: None,
             lines: vec![],
+            mode: draft.mode,
+            selection: HashSet::new(),
+            history_request: None,
+            rich: rich::State::default(),
             loading: true,
             reached_start: false,
             scroll: ListState::new(1, ListAlignment::Bottom, px(320.)),
         }
     }
 
-    fn editor(value: String, window: &mut Window, cx: &mut Context<Desktop>) -> Entity<InputState> {
+    pub(super) fn editor(
+        value: String,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Desktop>,
+    ) -> Entity<InputState> {
         let compose = cx.new(|cx| {
             InputState::new(window, cx)
                 .multi_line(true)
@@ -82,6 +95,12 @@ impl Conversation {
                 .placeholder("输入消息…")
                 .default_value(value)
         });
+        if focus {
+            compose.update(cx, |s, cx| {
+                let end = s.text().offset_to_position(s.text().len());
+                s.set_cursor_position(end, window, cx);
+            });
+        }
         cx.subscribe(&compose, |_, _, event: &InputEvent, cx| {
             if matches!(
                 event,
@@ -95,6 +114,9 @@ impl Conversation {
     }
 
     pub fn failed(&mut self, action: &str) {
+        if matches!(action, "history" | "worker") {
+            self.history_request = None;
+        }
         if action == "select" {
             self.unavailable = true;
         }
@@ -106,12 +128,13 @@ impl Conversation {
     pub fn sent(&mut self, body: &str, window: &mut Window, cx: &mut Context<Desktop>) {
         if self.compose.read(cx).value().as_ref() == body {
             let focused = self.compose.focus_handle(cx).is_focused(window);
-            self.compose = Self::editor(String::new(), window, cx);
-            if focused {
-                self.compose.update(cx, |s, cx| s.focus(window, cx));
+            let editing = self.mode.edit.is_some();
+            let draft = self.mode.cancel().unwrap_or_default();
+            self.compose = Self::editor(draft, focused && self.context.is_none(), window, cx);
+            if !editing && self.context.is_none() {
+                self.latest();
             }
         }
-        self.latest();
     }
 
     pub fn read_target(&self) -> Option<&str> {
@@ -132,8 +155,20 @@ impl Conversation {
         self.scroll.reset(self.lines.len() + 1);
     }
 
-    pub fn replace(&mut self, lines: Vec<Line>, reached_start: bool) {
-        self.loading = false;
+    pub(super) fn resize_message(&self, index: usize, collapsing: bool) {
+        // The first row is pagination. Keep the current pixel offset when a
+        // wrapping or visibility toggle changes the first visible message.
+        let item = index + 1;
+        let top = self.scroll.logical_scroll_top();
+        self.scroll.splice(item..item + 1, 1);
+        if top.item_ix == item && !collapsing {
+            self.scroll.scroll_to(top);
+        }
+    }
+
+    pub fn replace(&mut self, lines: Vec<Line>, reached_start: bool, loading: bool) {
+        self.rich.reconcile(&lines);
+        self.loading = loading;
         self.unavailable = false;
         self.reached_start = reached_start;
         // Row zero holds pagination. Anchor the first visible message by its stable
@@ -179,6 +214,19 @@ impl Conversation {
                 item_ix: index + 1,
                 offset_in_item: px(0.),
             });
+        }
+        if !self.selection.is_empty() {
+            let mut remaining = HashSet::new();
+            for line in &lines {
+                if line.forwardable
+                    && !line.removed
+                    && let Some(event) = &line.event
+                    && self.selection.remove(event)
+                {
+                    remaining.insert(event.clone());
+                }
+            }
+            self.selection = remaining;
         }
         self.lines = lines;
     }
@@ -304,7 +352,15 @@ impl Conversation {
         };
         let t = cx.theme().colors;
         let own = line.sender == chat.user;
-        let highlighted = self.context.is_some() && self.context == line.event;
+        let menu = MessageMenu::new(line, chat, self, cx);
+        let selecting = !self.selection.is_empty();
+        let checked = line
+            .event
+            .as_ref()
+            .is_some_and(|event| self.selection.contains(event));
+        let selectable = selecting && Operation::Select.allowed(line, chat, self);
+        let highlighted =
+            checked || (!selecting && self.context.is_some() && self.context == line.event);
         let stamp = time(line.timestamp);
         let previous = index
             .checked_sub(2)
@@ -312,40 +368,115 @@ impl Conversation {
             .and_then(|prev| time(prev.timestamp));
         let date =
             stamp.filter(|d| previous.is_none_or(|prev| d.date_naive() != prev.date_naive()));
-        let content = line.body.clone();
         let sender = line.sender.clone();
         // GPUI's variable-height list measures rows with min-content constraints.
         // Give each bubble an explicit width using the same font as its label.
         let width = window.viewport_size().width;
         let panel = chat.drawer.timeline_width(width);
         let max_width = ((panel - px(40.)) * 0.78).clamp(px(140.), px(740.));
-        let min_width = if line.image { px(135.) } else { px(40.) };
-        let measured = window
-            .text_system()
-            .shape_text(
-                content.clone().into(),
-                px(15.),
-                &[window.text_style().to_run(content.len())],
-                None,
-                None,
-            )
-            .ok()
-            .and_then(|rows| rows.iter().map(|row| row.width()).max())
-            .unwrap_or_default();
-        let bubble_width = (measured.ceil() + px(26.)).clamp(min_width, max_width);
+        let measured = |text: &str, size: f32| {
+            window
+                .text_system()
+                .shape_text(
+                    text.to_owned().into(),
+                    px(size),
+                    &[window.text_style().to_run(text.len())],
+                    None,
+                    None,
+                )
+                .ok()
+                .and_then(|rows| rows.iter().map(|row| row.width()).max())
+                .unwrap_or_default()
+                .ceil()
+        };
+        let mut min_width = if line.image { px(135.) } else { px(40.) };
+        if let Some(quote) = &line.reply {
+            let body = actions::excerpt(&quote.body);
+            let body = if body.is_empty() {
+                "查看原消息"
+            } else {
+                &body
+            };
+            let quote_width = measured(body, 13.).max(measured(&quote.name, 12.)) + px(44.);
+            min_width = min_width.max(quote_width.min(px(320.)).min(max_width));
+        }
+        let (content, natural) = self
+            .rich_message(line, chat, window, cx)
+            .unwrap_or_else(|| {
+                let foreground = if own {
+                    t.accent_foreground
+                } else {
+                    t.foreground
+                };
+                let text = label(line.body.clone(), 15., foreground)
+                    .w_full()
+                    .flex_none()
+                    .line_height(px(23.));
+                (text, measured(&line.body, 15.))
+            });
+        let bubble_width = (natural + px(26.)).clamp(min_width, max_width);
+        let tools = || {
+            if !selecting {
+                menu.tools(line, &chat.user)
+            } else if selectable || checked {
+                row()
+                    .flex_none()
+                    .justify_center()
+                    .size(px(16.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if checked {
+                        t.primary
+                    } else {
+                        t.muted_foreground
+                    })
+                    .when(checked, |s| {
+                        s.bg(t.primary).child(icon("icons/check.svg", 12., white()))
+                    })
+            } else {
+                div()
+            }
+        };
         let meta = row()
-            .gap_2()
+            .gap_1p5()
             .flex_none()
+            .h(px(21.))
             .w_full()
-            .when(own, |s| s.justify_end())
+            .when(own, |s| s.justify_end().child(tools()))
             .when(!own, |s| {
                 s.child(
                     label(line.name.clone(), 13., t.foreground)
                         .id(("author", index))
                         .font_weight(FontWeight::MEDIUM)
+                        .min_w_0()
                         .max_w(relative(0.72))
                         .truncate()
                         .tooltip(move |w, cx| Tooltip::new(sender.clone()).build(w, cx)),
+                )
+            })
+            .when(line.forwarded, |s| {
+                s.child(label("已转发", 12., t.muted_foreground).flex_none())
+            })
+            .when(line.edited && !line.removed, |s| {
+                let loading = self.history_request.is_some() && self.history_request == line.event;
+                if loading {
+                    return s.child(Spinner::new().xsmall().color(t.link));
+                }
+                s.child(
+                    label("已编辑", 12., t.muted_foreground)
+                        .id("edited")
+                        .flex_none()
+                        .when(
+                            !selecting && Operation::History.allowed(line, chat, self),
+                            |s| {
+                                s.tab_index(0)
+                                    .focus(move |s| s.bg(t.ring.opacity(0.25)))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.text_color(t.link))
+                                    .tooltip(|w, cx| Tooltip::new("查看编辑记录").build(w, cx))
+                                    .on_click(menu.click(Operation::History))
+                            },
+                        ),
                 )
             })
             .when(line.pending, |s| {
@@ -354,7 +485,8 @@ impl Conversation {
             .when(line.failed, |s| s.child(label("发送失败", 12., t.danger)))
             .when_some(stamp, |s, d| {
                 s.child(label(d.format("%H:%M").to_string(), 11., t.muted_foreground).flex_none())
-            });
+            })
+            .when(!own, |s| s.child(tools()));
         let bubble = col()
             .px_3()
             .py_2()
@@ -365,6 +497,13 @@ impl Conversation {
             .bg(if own { t.accent } else { t.muted })
             .when(own, |s| s.rounded_tr_sm())
             .when(!own, |s| s.rounded_tl_sm())
+            .when_some(line.reply.as_ref(), |s, quote| {
+                s.child(self.reply_preview(
+                    quote,
+                    !selecting && !chat.signing_out && !chat.stopped,
+                    cx,
+                ))
+            })
             .when(line.image, |s| {
                 let room = self.id.clone();
                 let id = line.id.clone();
@@ -374,7 +513,7 @@ impl Conversation {
                         .label("查看原图")
                         .text_color(t.link)
                         .tab_stop(false)
-                        .disabled(line.failed || line.pending)
+                        .disabled(line.failed || line.pending || selecting)
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.command(
                                 Command::OpenImage {
@@ -387,56 +526,42 @@ impl Conversation {
                         })),
                 )
             })
-            .child(
-                label(
-                    content.clone(),
-                    15.,
-                    if own {
-                        t.accent_foreground
-                    } else {
-                        t.foreground
-                    },
-                )
-                .w_full()
-                .flex_none()
-                .line_height(px(23.)),
-            );
-        let copy = div()
-            .flex_none()
-            .opacity(0.)
-            .group_hover("message", |s| s.opacity(1.))
-            .child(
-                tool(("copy", index), "copy", "复制消息")
-                    .small()
-                    .tab_stop(false)
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(content.clone()))
-                    }),
-            );
+            .child(content);
         let item = row()
+            .id("message-row")
             .group("message")
             .w_full()
             .flex_none()
             .items_start()
             .gap_2()
+            .when(selectable, |s| {
+                s.cursor_pointer().on_click(menu.click(Operation::Select))
+            })
             .when(own, |s| s.flex_row_reverse())
             .when(!own, |s| s.child(avatar(&line.name, &line.sender, 32., cx)))
             .child(
                 col()
                     .flex_none()
-                    .w(max_width + px(32.))
+                    .w(max_width)
                     .gap_1()
                     .child(meta)
                     .child(
                         row()
                             .w_full()
                             .flex_none()
-                            .gap_1()
-                            .when(own, |s| s.flex_row_reverse())
-                            .child(bubble)
-                            .child(copy),
-                    ),
+                            .when(own, |s| s.justify_end())
+                            .child(bubble),
+                    )
+                    .when(!line.reactions.is_empty() && !line.removed, |s| {
+                        s.child(menu.reactions(line, &chat.user, selecting, cx))
+                    }),
             );
+        let item = if selecting || menu.empty() {
+            item.into_any_element()
+        } else {
+            item.context_menu(move |popup, _, _| menu.menu(popup))
+                .into_any_element()
+        };
         col()
             .w_full()
             .px_5()
@@ -455,7 +580,15 @@ impl Conversation {
                         .child(div().flex_1().h(px(1.)).bg(t.border)),
                 )
             })
-            .child(item)
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "message-{}-{}",
+                        self.id, line.id
+                    )))
+                    .w_full()
+                    .child(item),
+            )
     }
 
     fn messages(&self, cx: &mut Context<Desktop>) -> Div {
@@ -534,13 +667,33 @@ impl Conversation {
         let sending = chat.sending.as_ref() == Some(&self.id);
         let blocked =
             self.unavailable || chat.signing_out || (self.loading && self.lines.is_empty());
+        let issue = self.mode.issue(&self.lines);
         let ready = !blocked
             && !chat.locked
             && !chat.busy()
-            && !self.compose.read(cx).value().trim().is_empty();
+            && issue.is_none()
+            && self.mode.can_send(self.compose.read(cx).value().as_ref());
+        let editing = self.mode.edit.is_some();
         let input = div()
             .w_full()
             .key_context("SableComposer")
+            .when(self.mode.active(), |s| {
+                s.capture_action(
+                    cx.listener(|this, _: &gpui_component::input::Escape, w, cx| {
+                        let Screen::Chat(chat) = &this.screen else {
+                            return;
+                        };
+                        if let Some(selected) = &chat.selected
+                            && !selected
+                                .compose
+                                .update(cx, |s, cx| s.marked_text_range(w, cx).is_some())
+                        {
+                            cx.stop_propagation();
+                            this.cancel_mode(w, cx);
+                        }
+                    }),
+                )
+            })
             .capture_action(
                 cx.listener(|this, event: &gpui_component::input::Enter, w, cx| {
                     if !event.secondary {
@@ -561,27 +714,37 @@ impl Conversation {
             .px_2()
             .pb_2()
             .gap_2()
+            .when(!self.mode.active(), |s| {
+                s.child(
+                    tool("attach", "photo", "选择要发送的图片")
+                        .tab_index(3)
+                        .disabled(blocked || chat.locked || chat.busy())
+                        .loading(chat.uploading.as_ref() == Some(&self.id))
+                        .on_click(cx.listener(|this, _, w, cx| this.choose_image(w, cx))),
+                )
+            })
             .child(
-                tool("attach", "photo", "选择要发送的图片")
-                    .tab_index(3)
-                    .disabled(blocked || chat.locked || chat.busy())
-                    .loading(chat.uploading.as_ref() == Some(&self.id))
-                    .on_click(cx.listener(|this, _, w, cx| this.choose_image(w, cx))),
-            )
-            .child(
-                label("Enter 发送  ·  Shift + Enter 换行", 12., t.muted_foreground)
-                    .min_w_0()
-                    .flex_1()
-                    .truncate(),
+                label(
+                    if editing {
+                        "Enter 保存  ·  Shift + Enter 换行"
+                    } else {
+                        "Enter 发送  ·  Shift + Enter 换行"
+                    },
+                    12.,
+                    t.muted_foreground,
+                )
+                .min_w_0()
+                .flex_1()
+                .truncate(),
             )
             .child(
                 Button::new("send")
-                    .icon(Icon::default().path("send"))
-                    .label("发送")
+                    .icon(Icon::default().path(if editing { "icons/check.svg" } else { "send" }))
+                    .label(if editing { "保存" } else { "发送" })
                     .primary()
                     .tab_index(4)
                     .loading(sending)
-                    .disabled(!ready)
+                    .disabled(!sending && !ready)
                     .on_click(cx.listener(|this, _, w, cx| this.send(w, cx))),
             );
         div().flex_none().px_4().pt_2().pb_4().child(
@@ -594,6 +757,7 @@ impl Conversation {
                 } else {
                     t.input
                 })
+                .children(self.prompt(sending, issue.filter(|_| !blocked && !sending), cx))
                 .child(input)
                 .child(footer),
         )
@@ -611,7 +775,11 @@ impl Conversation {
             .size_full()
             .child(self.header(room, chat, narrow, window, cx))
             .child(self.messages(cx))
-            .child(if let Some(event) = &self.context {
+            .child(if !self.selection.is_empty() {
+                self.selection_bar(chat, cx)
+            } else if let Some(event) = &self.context
+                && self.mode.edit.is_none()
+            {
                 let id = self.id.clone();
                 let status = if self.loading
                     || self.unavailable
@@ -661,7 +829,9 @@ impl Desktop {
         };
         if chat.busy()
             || chat.locked
-            || selected.context.is_some()
+            || (selected.context.is_some() && selected.mode.edit.is_none())
+            || selected.mode.issue(&selected.lines).is_some()
+            || !selected.selection.is_empty()
             || selected.unavailable
             || (selected.loading && selected.lines.is_empty())
         {
@@ -675,11 +845,12 @@ impl Desktop {
             return;
         }
         let body = selected.compose.read(cx).value().to_string();
-        if body.trim().is_empty() {
+        if !selected.mode.can_send(&body) {
             return;
         }
         let room = selected.id.clone();
         chat.sending = Some(room.clone());
-        self.command(Command::Send { room, body }, window, cx);
+        let command = selected.mode.command(room, body);
+        self.command(command, window, cx);
     }
 }

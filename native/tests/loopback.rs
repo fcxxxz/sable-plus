@@ -6,20 +6,52 @@ use std::{env, fs, path::PathBuf, time::Duration};
 use anyhow::{Context, Result, anyhow, ensure};
 use sable_core::{
     api::timeline::SubscribeOk,
-    protocol::{CoreEvent, RoomStateView, SessionInfo, TimelineItemContentView as Content},
+    protocol::{
+        CoreEvent, RoomStateView, SessionInfo, TimelineItemContentView as Content, TimelineItemView,
+    },
     ruma::events::room::MediaSource,
 };
-use sable_plus_native::client::{Client, apply_diffs};
+use sable_plus_native::{
+    bridge::ForwardRequest,
+    client::{Client, apply_diffs},
+    view::{self, Room},
+};
 use serde_json::{Value, json};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 const TEXT: &str = "本机加密收发，。中文测试。 · Sable";
 const WAIT: Duration = Duration::from_secs(45);
+
+async fn wait_for(
+    client: &mut Client,
+    timeline: &mut SubscribeOk,
+    stage: &'static str,
+    matches: impl Fn(&TimelineItemView) -> bool,
+) -> Result<TimelineItemView> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(item) = timeline.items.iter().find(|item| matches(item)) {
+            return Ok(item.clone());
+        }
+        if let CoreEvent::TimelineDiff {
+            subscription,
+            diffs,
+        } = timeout_at(deadline, client.events.recv())
+            .await
+            .context(stage)?
+            .context("timeline stream closed")?
+            && subscription == timeline.subscription
+        {
+            apply_diffs(&mut timeline.items, diffs)?;
+        }
+    }
+}
 
 struct Fixture {
     directory: PathBuf,
     host: String,
     room: String,
+    safe: String,
     bridge: String,
     png: Vec<u8>,
 }
@@ -32,6 +64,7 @@ impl Fixture {
         let png = fs::read(directory.join("sample.png"))?;
         sable_core::secrets::install_file_secrets(&directory);
         Ok(Self {
+            safe: fs::read_to_string(directory.join("safe.txt"))?,
             bridge: fs::read_to_string(directory.join("bridge.txt"))?,
             directory,
             host: format!("127.0.0.1:{port}"),
@@ -54,14 +87,19 @@ impl Fixture {
         Ok((client, session))
     }
 
-    async fn subscribe(&self, client: &mut Client) -> Result<SubscribeOk> {
+    async fn subscribe(&self, client: &mut Client) -> Result<(SubscribeOk, Vec<Room>)> {
         let mut list = client.rooms().await?;
-        while !list.rooms.iter().any(|row| {
-            row.room_id.as_str() == self.bridge && matches!(row.state, RoomStateView::Joined)
-        }) || !list.rooms.iter().any(|row| {
-            row.room_id.as_str() == self.room
-                && matches!(row.state, RoomStateView::Joined)
-                && row.encrypted == Some(true)
+        let expected = [
+            (&self.room, true),
+            (&self.safe, true),
+            (&self.bridge, false),
+        ];
+        while !expected.iter().all(|(id, encrypted)| {
+            list.rooms.iter().any(|row| {
+                row.room_id.as_str() == id.as_str()
+                    && matches!(row.state, RoomStateView::Joined)
+                    && row.encrypted == Some(*encrypted)
+            })
         }) {
             if let CoreEvent::RoomListDiff {
                 subscription,
@@ -73,7 +111,10 @@ impl Fixture {
                 apply_diffs(&mut list.rooms, diffs)?;
             }
         }
-        client.subscribe(&self.room).await
+        Ok((
+            client.subscribe(&self.room).await?,
+            view::rooms(&list.rooms),
+        ))
     }
 
     async fn send(&self, alice: &Client) -> Result<()> {
@@ -86,67 +127,270 @@ impl Fixture {
     async fn receive(
         &self,
         bob: &mut Client,
-        mut timeline: SubscribeOk,
+        timeline: &mut SubscribeOk,
         session: &SessionInfo,
     ) -> Result<Value> {
         let sender = format!("@alice:{}", self.host);
-        loop {
-            let mut text = None;
-            let mut image = None;
-            for row in &timeline.items {
-                let Some(id) = &row.event_id else { continue };
-                if row.is_own
-                    || row
-                        .sender
-                        .as_ref()
-                        .is_none_or(|user| user.as_str() != sender)
-                {
-                    continue;
-                }
-                match &row.content {
-                    Content::Message { body, .. } if body == TEXT => text = Some(id),
-                    Content::Image {
-                        filename, source, ..
-                    } if filename == "sample.png" => {
-                        image = Some((id, source));
-                    }
-                    _ => {}
-                }
-            }
-            if let (Some(text), Some((image, source))) = (text, image) {
-                ensure!(text != image);
-                let MediaSource::Encrypted(media) = serde_json::from_str(source)? else {
-                    anyhow::bail!("expected an encrypted media descriptor");
-                };
+        let from_alice = |row: &TimelineItemView| {
+            !row.is_own
+                && row.event_id.is_some()
+                && row
+                    .sender
+                    .as_ref()
+                    .is_some_and(|user| user.as_str() == sender)
+        };
+        let text = wait_for(bob, timeline, "decrypt text", |row| {
+            from_alice(row) && matches!(&row.content, Content::Message { body, .. } if body == TEXT)
+        })
+        .await?
+        .event_id
+        .context("missing text ID")?;
+        let row = wait_for(bob, timeline, "decrypt PNG", |row| {
+            from_alice(row)
+                && matches!(&row.content, Content::Image { filename, .. } if filename == "sample.png")
+        }).await?;
+        let image = row.event_id.context("missing image ID")?;
+        ensure!(text != image);
+        let Content::Image { source, .. } = row.content else {
+            anyhow::bail!("missing PNG");
+        };
+        let MediaSource::Encrypted(media) = serde_json::from_str(&source)? else {
+            anyhow::bail!("expected an encrypted media descriptor");
+        };
+        ensure!(
+            media
+                .url
+                .as_str()
+                .starts_with(&format!("mxc://{}/", self.host))
+        );
+        let bytes = bob
+            .core
+            .fetch_media(source, 0, 0, false)
+            .await
+            .map_err(|e| anyhow!("fetching PNG failed: {:?}", e.code))?;
+        ensure!(
+            bytes == self.png,
+            "decrypted PNG does not match the original"
+        );
+        // Leave only public identifiers for the next process and raw HTTP checks.
+        Ok(json!({
+            "device": session.device_id, "text": text, "image": image, "mxc": media.url,
+        }))
+    }
+
+    async fn message_actions(
+        &self,
+        bob: &mut Client,
+        timeline: &mut SubscribeOk,
+        alice: &mut Client,
+        observer: &mut SubscribeOk,
+        rooms: &[Room],
+        text: &str,
+    ) -> Result<()> {
+        const REPLY: &str = "收到图片";
+        const EDIT: &str = "已确认图片";
+        const EMOJI: &str = "🚀";
+        const REASON: &str = "本机撤回测试";
+        let sender = format!("@bob:{}", self.host);
+        let room = self.room.as_str();
+
+        let is_text =
+            |row: &TimelineItemView| row.event_id.as_ref().is_some_and(|id| id.as_str() == text);
+        let original = wait_for(bob, timeline, "find Alice's text", is_text).await?;
+        ensure!(
+            bob.edit(room, &original, "拒绝编辑".into()).await.is_err(),
+            "Bob edited another member's text"
+        );
+        ensure!(
+            bob.redact(room, &original, None).await.is_err(),
+            "Bob retracted another member's text without permission"
+        );
+
+        // Wait for the second device to see each change before toggling again.
+        let subscription = Some(timeline.subscription);
+        for (adding, stage) in [(true, "add reaction"), (false, "remove reaction")] {
+            let target = wait_for(bob, timeline, stage, |row| {
+                is_text(row) && row.reactions.is_empty() == adding
+            })
+            .await?;
+            bob.react(room, &target, EMOJI.into(), subscription).await?;
+            let seen = wait_for(alice, observer, stage, |row| {
+                is_text(row) && row.reactions.is_empty() != adding
+            })
+            .await?;
+            if adding {
+                ensure!(seen.reactions.len() == 1);
+                let reaction = &seen.reactions[0];
                 ensure!(
-                    media
-                        .url
-                        .as_str()
-                        .starts_with(&format!("mxc://{}/", self.host))
+                    reaction.key == EMOJI
+                        && reaction.senders.len() == 1
+                        && reaction.senders[0].as_str() == sender
                 );
-                let bytes = bob
-                    .core
-                    .fetch_media(source.clone(), 0, 0, false)
-                    .await
-                    .map_err(|e| anyhow!("fetching PNG failed: {:?}", e.code))?;
-                ensure!(
-                    bytes == self.png,
-                    "decrypted PNG does not match the original"
-                );
-                // Leave only public identifiers for the next process and raw HTTP checks.
-                return Ok(json!({
-                    "device": session.device_id, "text": text, "image": image, "mxc": media.url,
-                }));
-            }
-            if let CoreEvent::TimelineDiff {
-                subscription,
-                diffs,
-            } = bob.events.recv().await.context("timeline stream closed")?
-                && subscription == timeline.subscription
-            {
-                apply_diffs(&mut timeline.items, diffs)?;
             }
         }
+
+        let from_bob = |row: &TimelineItemView| {
+            !row.is_own
+                && row
+                    .sender
+                    .as_ref()
+                    .is_some_and(|user| user.as_str() == sender)
+        };
+        let replies_to_text = |row: &TimelineItemView| {
+            row.in_reply_to
+                .as_ref()
+                .is_some_and(|target| target.event_id.as_str() == text)
+        };
+        bob.reply(room, text, REPLY.into()).await?;
+        let seen = wait_for(alice, observer, "receive reply", |row| {
+            from_bob(row)
+                && matches!(
+                    &row.content,
+                    Content::Message { body, edited: false, .. } if body == REPLY
+                )
+        })
+        .await?;
+        ensure!(replies_to_text(&seen), "incorrect reply target");
+        let reply = seen.event_id.context("missing reply ID")?;
+        let is_reply = |row: &TimelineItemView| row.event_id.as_ref() == Some(&reply);
+        let own_reply = wait_for(bob, timeline, "sync own reply", |row| {
+            is_reply(row) && row.is_own && row.send_state.is_none()
+        })
+        .await?;
+
+        // Only the plaintext destination needs confirmation. Reject the whole
+        // batch, including the first (encrypted) destination, before any send.
+        let mut request = ForwardRequest {
+            room: self.room.clone(),
+            events: vec![reply.to_string()],
+            revisions: Default::default(),
+            targets: vec![self.safe.clone(), self.bridge.clone()],
+            include_metadata: true,
+            confirmation: None,
+        };
+        let prompt = request
+            .required_confirmation(rooms)?
+            .context("missing downgrade warning")?;
+        ensure!(prompt.unprotected == std::slice::from_ref(&self.bridge));
+        ensure!(
+            bob.forward(&request, rooms, &timeline.items).await.is_err(),
+            "unconfirmed batch accepted"
+        );
+
+        bob.edit(room, &own_reply, EDIT.into()).await?;
+        let edited = |row: &TimelineItemView| {
+            is_reply(row)
+                && matches!(&row.content, Content::Message { body, edited: true, .. } if body == EDIT)
+        };
+        let seen = wait_for(alice, observer, "receive edit", edited).await?;
+        ensure!(replies_to_text(&seen), "edit lost reply target");
+        let own_edit = wait_for(bob, timeline, "sync own edit", |row| {
+            edited(row) && row.revision.is_some()
+        })
+        .await?;
+        let versions = alice.history(room, reply.as_str()).await?;
+        ensure!(
+            versions.len() == 2
+                && versions[0].body == REPLY
+                && versions[1].body == EDIT
+                && versions[0].timestamp <= versions[1].timestamp,
+            "unexpected revision history"
+        );
+
+        request.confirmation = Some(prompt.clone());
+        ensure!(
+            bob.forward(&request, rooms, &timeline.items).await.is_err(),
+            "stale revision accepted"
+        );
+        let stale = bob
+            .forward(&request, rooms, std::slice::from_ref(&own_reply))
+            .await?;
+        ensure!(
+            stale.sent == 0 && stale.failures.len() == 2,
+            "forwarded different content from preview"
+        );
+        request.revisions.insert(
+            reply.to_string(),
+            own_edit.revision.as_ref().unwrap().to_string(),
+        );
+        request.targets = vec![self.bridge.clone()];
+        request.confirmation = Some(prompt);
+        ensure!(
+            bob.forward(&request, rooms, &timeline.items).await.is_err(),
+            "reused a stale confirmation for different destinations"
+        );
+        request.confirmation = request.required_confirmation(rooms)?;
+        ensure!(request.confirmation.is_some());
+        let report = bob.forward(&request, rooms, &timeline.items).await?;
+        ensure!(
+            report.sent == 1 && report.failures.is_empty(),
+            "confirmed forward failed"
+        );
+
+        bob.redact(room, &own_edit, Some(REASON.into())).await?;
+        wait_for(alice, observer, "receive retraction with reason", |row| {
+            is_reply(row)
+                && matches!(
+                    &row.content,
+                    Content::Redacted { reason: Some(reason), .. } if reason == REASON
+                )
+        })
+        .await?;
+
+        // Two encrypted revisions can have exactly the same plain fallback.
+        // Verify the other device can distinguish them *only* inside spoilers.
+        bob.send(room, "**结局** ||蓝色||".into()).await?;
+        let first = wait_for(bob, timeline, "sync spoiler", |item| {
+            item.is_own
+                && item.event_id.is_some()
+                && item.send_state.is_none()
+                && matches!(&item.content, Content::Message { html, .. } if html.contains("蓝色"))
+        })
+        .await?;
+        let id = first.event_id.as_ref().context("spoiler ID")?;
+        wait_for(alice, observer, "receive original spoiler", |item| {
+            item.event_id.as_ref() == Some(id)
+                && matches!(&item.content, Content::Message { html, .. } if html.contains("蓝色"))
+        })
+        .await?;
+        bob.edit(room, &first, "**结局** ||红色||".into()).await?;
+        wait_for(alice, observer, "decrypt spoiler edit", |item| {
+            item.event_id.as_ref() == Some(id)
+                && item.revision.is_some()
+                && matches!(&item.content, Content::Message { html, .. } if html.contains("红色"))
+        })
+        .await?;
+        let edits = alice.history(room, id.as_str()).await?;
+        ensure!(edits.len() == 2 && edits[0].body == edits[1].body);
+        use sable_plus_native::rich::Block;
+        for (version, expected) in edits.iter().zip(["蓝色", "红色"]) {
+            ensure!(
+                !version.body.contains(expected),
+                "spoiler leaked into preview"
+            );
+            let rich = version
+                .rich
+                .as_ref()
+                .context("missing formatted revision")?;
+            ensure!(rich.blocks.iter().any(|block| matches!(block, Block::Spoiler { blocks, .. }
+                if matches!(blocks.as_slice(), [Block::Text { text, .. }] if text == expected)
+            )), "lost hidden revision");
+        }
+
+        let mut destination = alice.subscribe(&self.bridge).await?;
+        let forwarded = wait_for(alice, &mut destination, "receive forwarded edit", |row| {
+            from_bob(row) && matches!(&row.content, Content::Message { body, .. } if body == EDIT)
+        })
+        .await?;
+        let origin = forwarded.forwarded.context("missing forward metadata")?;
+        ensure!(
+            forwarded.in_reply_to.is_none()
+                && origin.sender.is_none()
+                && origin.room_id.is_none()
+                && origin.event_id.is_none(),
+            "forward exposed private source metadata"
+        );
+        Ok(())
     }
 }
 
@@ -157,13 +401,13 @@ async fn encrypted_roundtrip() -> Result<()> {
     let (mut bob, session) = timeout(WAIT, fixture.login("bob"))
         .await
         .context("Bob login")??;
-    let timeline = timeout(WAIT, fixture.subscribe(&mut bob))
+    let (mut timeline, rooms) = timeout(WAIT, fixture.subscribe(&mut bob))
         .await
         .context("Bob room sync")??;
     let (mut alice, _) = timeout(WAIT, fixture.login("alice"))
         .await
         .context("Alice login")??;
-    timeout(WAIT, fixture.subscribe(&mut alice))
+    let (mut alice_timeline, _) = timeout(WAIT, fixture.subscribe(&mut alice))
         .await
         .context("Alice room sync")??;
     let joined = sable_plus_native::members::list(&bob.core, &fixture.room, None).await?;
@@ -197,9 +441,22 @@ async fn encrypted_roundtrip() -> Result<()> {
     timeout(WAIT, fixture.send(&alice))
         .await
         .context("send text and PNG")??;
-    let received = timeout(WAIT, fixture.receive(&mut bob, timeline, &session))
+    let received = timeout(WAIT, fixture.receive(&mut bob, &mut timeline, &session))
         .await
         .context("receive and decrypt text and PNG")??;
+    timeout(
+        WAIT * 3,
+        fixture.message_actions(
+            &mut bob,
+            &mut timeline,
+            &mut alice,
+            &mut alice_timeline,
+            &rooms,
+            received["text"].as_str().context("missing text ID")?,
+        ),
+    )
+    .await
+    .context("message actions")??;
     bob.shutdown().await;
     alice.shutdown().await;
     fs::write(
@@ -222,10 +479,10 @@ async fn encrypted_restore() -> Result<()> {
         .context("missing session")?;
     ensure!(session.user_id.as_str() == format!("@bob:{}", fixture.host));
     ensure!(!session.needs_reauth && original["device"] == session.device_id);
-    let timeline = timeout(WAIT, fixture.subscribe(&mut bob))
+    let (mut timeline, _) = timeout(WAIT, fixture.subscribe(&mut bob))
         .await
         .context("restored room sync")??;
-    let restored = timeout(WAIT, fixture.receive(&mut bob, timeline, &session))
+    let restored = timeout(WAIT, fixture.receive(&mut bob, &mut timeline, &session))
         .await
         .context("recover decrypted history")??;
     ensure!(restored == original, "restored history changed");

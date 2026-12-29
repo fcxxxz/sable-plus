@@ -42,6 +42,7 @@ def mac_bundle(work, binary):
     executable.chmod(0o755)
     shutil.copyfile(ROOT.parent / "src-tauri/icons/icon.icns", resources / "AppIcon.icns")
     shutil.copyfile(LICENSE, resources / "LICENSE")
+    shutil.copyfile(ROOT / "syntax-licenses.txt", resources / "syntax-licenses.txt")
     info = {
         "CFBundleName": NAME,
         "CFBundleDisplayName": NAME,
@@ -71,6 +72,7 @@ def package(binary, target, dest):
             exe = work / (NAME + ".exe")
             shutil.copyfile(binary, exe)
             shutil.copyfile(LICENSE, work / "LICENSE")
+            shutil.copyfile(ROOT / "syntax-licenses.txt", work / "syntax-licenses.txt")
         else:
             exe = mac_bundle(work, binary)
         staged = work / archive.name
@@ -88,7 +90,8 @@ def package(binary, target, dest):
                 raise ValueError("Unexpected executable content")
         staged.replace(archive)
     digest = sha256(archive.read_bytes()).hexdigest()
-    archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    # Binary output keeps LF on Windows so shasum on macOS accepts the filename.
+    archive.with_suffix(".zip.sha256").write_bytes(f"{digest}  {archive.name}\n".encode("ascii"))
     print(archive)
 
 

@@ -173,7 +173,7 @@ impl Query {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Search {
     previous: Option<(Query, bool)>,
 }
@@ -186,7 +186,16 @@ impl Search {
         rooms: &[RoomListItemView],
     ) -> Result<(Vec<SearchHit>, bool)> {
         let query = Query::new(request, rooms)?;
-        self.read(query, request.page, async |params| {
+        self.execute(core, query, request.page).await
+    }
+
+    pub(crate) async fn execute(
+        &mut self,
+        core: &Arc<Core>,
+        query: Query,
+        page: u32,
+    ) -> Result<(Vec<SearchHit>, bool)> {
+        self.read(query, page, async |params| {
             core.run(params)
                 .await
                 .map(|result| result.hits)

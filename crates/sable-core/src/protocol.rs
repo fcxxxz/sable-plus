@@ -1595,6 +1595,11 @@ pub enum TimelineVisibility {
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "typegen", derive(specta::Type))]
 pub struct TimelineItemView {
+    /// Latest replacement represented in this snapshot, for native edit/forward
+    /// checks. The JS wire format and generated model remain unchanged.
+    #[serde(skip)]
+    #[cfg_attr(feature = "typegen", specta(skip))]
+    pub revision: Option<OwnedEventId>,
     /// Not an event id. Stable across a local echo becoming remote.
     pub id: String,
     pub row: TimelineRowKind,

@@ -24,11 +24,27 @@ struct Page {
 #[derive(Default)]
 struct Results {
     pending: Option<(u64, u32)>,
-    page: Option<Page>,
+    pages: Vec<Page>,
+    current: usize,
+    seen: std::collections::HashSet<(String, String)>,
+    stale: bool,
     error: Option<(u32, String)>,
 }
 
 impl Results {
+    fn page(&self) -> Option<&Page> {
+        self.pages.get(self.current)
+    }
+
+    fn revisit(&mut self, index: u32) -> bool {
+        if self.pending.is_some() || index as usize >= self.pages.len() {
+            return false;
+        }
+        self.error = None;
+        self.current = index as usize;
+        true
+    }
+
     fn complete(
         &mut self,
         token: u64,
@@ -47,7 +63,19 @@ impl Results {
         if self.error.is_some() {
             return false;
         }
-        self.page = Some(Page { index, hits, more });
+        // Keep earlier pages on a failed fetch and allow instant navigation
+        // back. A newly indexed message can shift offsets between requests.
+        if index == 0 {
+            self.pages.clear();
+            self.seen.clear();
+            self.stale = false;
+        } else if index as usize != self.pages.len() {
+            return false;
+        }
+        let mut hits = hits;
+        hits.retain(|hit| self.seen.insert((hit.room.clone(), hit.event.clone())));
+        self.current = self.pages.len();
+        self.pages.push(Page { index, hits, more });
         true
     }
 }
@@ -87,6 +115,10 @@ impl History {
     fn clear_results(&mut self) {
         self.results = Results::default();
         self.server = false;
+    }
+
+    pub fn coverage_changed(&mut self) {
+        self.results.stale |= self.results.page().is_some();
     }
 
     pub fn stop(&mut self) {
@@ -151,11 +183,22 @@ impl Desktop {
         if results.pending.is_some() || results.error.is_some() {
             return;
         }
-        if let Some(hit) = results.page.as_ref().and_then(|page| page.hits.first()) {
+        if let Some(hit) = results.page().and_then(|page| page.hits.first()) {
             let room = hit.room.clone();
             let event = hit.event.clone();
             self.navigate(&room, Some(event), window, cx);
         }
+    }
+
+    fn change_page(&mut self, page: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Screen::Chat(chat) = &mut self.screen
+            && chat.history.results.revisit(page)
+        {
+            chat.history.scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+            return;
+        }
+        self.run_search(page, window, cx);
     }
 
     fn run_search(&mut self, page: u32, window: &mut Window, cx: &mut Context<Self>) {
@@ -193,7 +236,45 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::Results;
+    use super::{Results, SearchHit};
+
+    #[test]
+    fn paging_deduplicates_and_keeps_the_last_good_page_until_refresh_succeeds() {
+        let hit = |id: &str| SearchHit {
+            room: "!room".into(),
+            event: id.into(),
+            body: "相同正文".into(),
+            sender: "@a:server".into(),
+            timestamp: 1,
+        };
+        let mut results = Results {
+            pending: Some((1, 0)),
+            ..Default::default()
+        };
+        assert!(results.complete(1, vec![hit("a"), hit("a"), hit("b")], true, None));
+        assert_eq!(results.page().unwrap().hits.len(), 2);
+        results.pending = Some((2, 1));
+        assert!(!results.complete(2, vec![], false, Some("offline".into())));
+        assert_eq!(results.error.as_ref().unwrap().0, 1);
+        assert_eq!(results.page().unwrap().index, 0);
+        results.pending = Some((3, 1));
+        assert!(results.complete(3, vec![hit("b"), hit("c")], false, None));
+        assert_eq!(results.page().unwrap().hits.len(), 1);
+        assert_eq!(results.page().unwrap().hits[0].event, "c");
+        assert!(results.revisit(0));
+        assert!(results.revisit(1));
+        assert!(!results.revisit(2));
+        results.stale = true;
+        results.pending = Some((4, 0));
+        assert!(!results.complete(4, vec![], false, Some("offline".into())));
+        assert_eq!(results.page().unwrap().index, 1);
+        assert!(results.stale);
+        results.pending = Some((5, 0));
+        assert!(results.complete(5, vec![hit("b")], false, None));
+        assert!(!results.stale);
+        assert_eq!(results.page().unwrap().hits[0].event, "b");
+        assert!(!results.revisit(1));
+    }
 
     #[test]
     fn stale_results_do_not_replace_newer_queries_or_errors() {
@@ -206,8 +287,8 @@ mod tests {
         assert!(state.complete(2, vec![], true, None));
         state.pending = Some((3, 1));
         assert!(!state.complete(3, vec![], false, Some("offline".into())));
-        assert_eq!(state.page.as_ref().unwrap().index, 0);
-        assert!(state.page.as_ref().unwrap().more);
+        assert_eq!(state.page().unwrap().index, 0);
+        assert!(state.page().unwrap().more);
         assert_eq!(state.error.as_ref().unwrap().0, 1);
         assert!(!state.complete(2, vec![], false, None));
     }

@@ -942,6 +942,19 @@ impl SignedIn {
         persona: Option<&PerMessageProfileView>,
         include_metadata: bool,
     ) -> Result<(), RpcError> {
+        self.forward_checked(room_id, event_id, to_room_id, persona, include_metadata, None)
+            .await
+    }
+
+    pub(crate) async fn forward_checked(
+        &self,
+        room_id: &OwnedRoomId,
+        event_id: &OwnedEventId,
+        to_room_id: &OwnedRoomId,
+        persona: Option<&PerMessageProfileView>,
+        include_metadata: bool,
+        guard: Option<&crate::api::messages::CheckedForwardParams>,
+    ) -> Result<(), RpcError> {
         let source = self.room(room_id)?;
         let (event, replacements) = source
             .load_or_fetch_event_with_relations(
@@ -970,22 +983,45 @@ impl SignedIn {
         let is_forward = [FORWARDED, FAMEDLY_FORWARDED, SABLE_FORWARDED]
             .iter()
             .any(|key| original.get(key).is_some());
-        let edited = (!is_forward && event_type == "m.room.message")
+        let latest = (!is_forward && event_type == "m.room.message")
             .then(|| latest_valid_replacement(&event, &replacements))
-            .flatten()
-            .and_then(|edit| {
-                let edit = edit
-                    .raw()
-                    .deserialize_as_unchecked::<serde_json::Value>()
-                    .ok()?;
-                latest_message(&edit)?.as_object().cloned()
-            });
+            .flatten();
+        if let Some(guard) = guard
+            && guard.revision.as_deref() != latest.and_then(TimelineEvent::event_id)
+        {
+            return Err(RpcCode::Denied.into());
+        }
+        let edited = latest.and_then(|edit| {
+            let edit = edit
+                .raw()
+                .deserialize_as_unchecked::<serde_json::Value>()
+                .ok()?;
+            latest_message(&edit)?.as_object().cloned()
+        });
+        if guard.is_some() && latest.is_some() && edited.is_none() {
+            return Err(RpcCode::Unsupported.into());
+        }
         let mut source_content = match (edited, original) {
             (Some(edited), _) => edited,
             (None, serde_json::Value::Object(original)) => original,
             (None, _) => return Err(RpcCode::Unsupported.into()),
         };
         let target = self.room(to_room_id)?;
+        // Check the current SDK state before publishing even the first byte of
+        // an encrypted attachment. Unknown protection must fail closed.
+        if guard.is_some_and(|guard| !guard.allow_plaintext)
+            && !target
+                .latest_encryption_state()
+                .await
+                .or_failed(self.core(), "forward_target_encryption")?
+                .is_encrypted()
+            && !matches!(
+                source.latest_encryption_state().await,
+                Ok(matrix_sdk::EncryptionState::NotEncrypted)
+            )
+        {
+            return Err(RpcCode::Denied.into());
+        }
         publish_encrypted_media(&target, &mut source_content)
             .await
             .or_failed(self.core(), "forward_message")?;

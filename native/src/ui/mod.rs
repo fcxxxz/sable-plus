@@ -1,8 +1,14 @@
+mod actions;
+mod draft;
 mod drawer;
+mod forward;
 mod history;
 mod images;
 mod login;
 mod members;
+mod menu;
+mod reactions;
+mod rich;
 mod style;
 mod timeline;
 mod workspace;
@@ -121,8 +127,15 @@ impl Desktop {
                         Command::Read { .. } => "read",
                         Command::Older => "older",
                         Command::AttachImage { .. } => "upload",
-                        Command::Send { .. } => "send",
-                        Command::OpenImage { .. } => "image",
+                        Command::Send { .. } | Command::Reply { .. } => "send",
+                        Command::Edit { .. } => "edit",
+                        Command::React { .. } => "react",
+                        Command::Redact { .. } => "redact",
+                        Command::History { .. } => "history",
+                        Command::RetrySend { .. } => "retry-send",
+                        Command::Discard { .. } => "discard",
+                        Command::Forward(_) => "forward",
+                        Command::OpenImage { .. } | Command::OpenInline { .. } => "image",
                         Command::Foreground(_) | Command::Retry => "retry",
                     };
                     self.receive(Update::Failed { action, message }, window, cx);
@@ -168,6 +181,16 @@ impl Desktop {
                 self.screen = Screen::Fatal(message);
                 self.issue = None;
             }
+            Update::Forwarded(report) => self.forward_result(Ok(report), window, cx),
+            Update::Failed {
+                action: "forward",
+                message,
+            } => self.forward_result(Err(message), window, cx),
+            Update::History {
+                room,
+                event,
+                versions,
+            } => self.show_versions(&room, &event, versions, window, cx),
             Update::Members { room, members } => {
                 self.members_loaded(Some(&room), Ok(members), window, cx)
             }
@@ -366,5 +389,36 @@ impl Render for Desktop {
             .relative()
             .child(page)
             .children(Root::render_dialog_layer(window, cx))
+            .children(Root::render_notification_layer(window, cx))
+    }
+}
+
+#[cfg(test)]
+fn sample_message() -> Line {
+    Line {
+        revision: None,
+        edit_html: None,
+        transaction: None,
+        rich: None,
+        reply: None,
+        reactions: vec![],
+        edited: false,
+        editable: true,
+        can_react: true,
+        can_remove_reaction: true,
+        redactable: true,
+        forwardable: true,
+        forwarded: false,
+        removed: false,
+        link: None,
+        event: Some("$edit".into()),
+        id: "row".into(),
+        sender: "@me:example.org".into(),
+        name: "我".into(),
+        body: "原正文".into(),
+        timestamp: 0,
+        pending: false,
+        failed: false,
+        image: false,
     }
 }

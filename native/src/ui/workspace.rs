@@ -1,3 +1,4 @@
+use super::draft::Draft;
 use super::history::History;
 use super::timeline::{Conversation, room_time};
 use super::*;
@@ -22,9 +23,10 @@ pub(super) struct Workspace {
     scroll: UniformListScrollHandle,
     pub show_list: bool,
     pub selected: Option<Conversation>,
-    drafts: HashMap<String, String>,
+    drafts: HashMap<String, Draft>,
     pub sending: Option<String>,
     pub uploading: Option<String>,
+    pub forwarding: Option<EntityId>,
     pub signing_out: bool,
     pub stopped: bool,
     pub locked: bool,
@@ -81,6 +83,7 @@ impl Workspace {
             drafts: HashMap::new(),
             sending: None,
             uploading: None,
+            forwarding: None,
             signing_out: false,
             stopped: false,
             locked: false,
@@ -116,6 +119,8 @@ impl Workspace {
             || self.locked
             || selected.unavailable
             || selected.context.is_some()
+            || selected.mode.active()
+            || !selected.selection.is_empty()
             || selected.compose.entity_id() != editor
         {
             return None;
@@ -125,9 +130,12 @@ impl Workspace {
 
     fn save_draft(&mut self, cx: &App) {
         if let Some(chat) = self.selected.take() {
-            let value = chat.compose.read(cx).value();
-            if !value.is_empty() {
-                self.drafts.insert(chat.id, value.to_string());
+            let draft = Draft {
+                text: chat.compose.read(cx).value().to_string(),
+                mode: chat.mode,
+            };
+            if !draft.empty() {
+                self.drafts.insert(chat.id, draft);
             }
         }
     }
@@ -152,10 +160,11 @@ impl Workspace {
             Update::Timeline {
                 room,
                 lines,
+                loading,
                 reached_start,
             } if self.active(&room) => {
                 if let Some(selected) = self.selected.as_mut() {
-                    selected.replace(lines, reached_start);
+                    selected.replace(lines, reached_start, loading);
                 }
             }
             Update::AttachmentQueued { room } if self.uploading.as_ref() == Some(&room) => {
@@ -164,29 +173,54 @@ impl Workspace {
                     selected.latest();
                 }
             }
+            Update::SearchCoverageChanged => self.history.coverage_changed(),
             Update::SearchResults {
                 token,
                 hits,
                 more,
                 error,
             } => self.history.results(token, hits, more, error),
-            Update::Sent { room, body } => {
-                if self.sending.as_ref() == Some(&room) {
-                    self.sending = None;
-                }
-                if let Some(selected) = self.selected.as_mut().filter(|s| s.id == room) {
-                    selected.sent(&body, window, cx);
-                } else if self.drafts.get(&room) == Some(&body) {
-                    self.drafts.remove(&room);
-                }
+            Update::Sent { room, body } => self.delivered(&room, &body, None, window, cx),
+            Update::Edited { room, event, body } => {
+                self.delivered(&room, &body, Some(&event), window, cx)
             }
             _ => {}
+        }
+    }
+
+    fn delivered(
+        &mut self,
+        room: &str,
+        body: &str,
+        edit: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Desktop>,
+    ) {
+        if self.sending.as_deref() != Some(room) {
+            return;
+        }
+        self.sending = None;
+        if let Some(selected) = self.selected.as_mut().filter(|s| s.id == room) {
+            if selected.mode.matches(edit) {
+                if selected.context.is_some()
+                    && selected.compose.focus_handle(cx).is_focused(window)
+                {
+                    self.focus.focus(window);
+                }
+                selected.sent(body, window, cx);
+            }
+        } else if let Some(draft) = self.drafts.get_mut(room) {
+            draft.sent(body, edit);
+            if draft.empty() {
+                self.drafts.remove(room);
+            }
         }
     }
 
     pub fn failed(&mut self, action: &str) {
         if action == "worker" {
             self.stopped = true;
+            self.forwarding = None;
             self.status = "连接服务已停止".into();
             self.history.stop();
             self.drawer.hide();
@@ -197,7 +231,7 @@ impl Workspace {
         if matches!(action, "upload" | "worker") {
             self.uploading = None;
         }
-        if matches!(action, "send" | "worker") {
+        if matches!(action, "send" | "edit" | "worker") {
             self.sending = None;
         }
         if let Some(selected) = &mut self.selected {
@@ -221,6 +255,19 @@ impl Workspace {
             )
             .child(label(room_time(room.timestamp), 11., t.muted_foreground).flex_none());
         let preview = draft
+            .map(|draft| {
+                if !draft.text.is_empty() {
+                    &draft.text
+                } else if let Some(edit) = &draft.mode.edit {
+                    &edit.original
+                } else {
+                    draft
+                        .mode
+                        .reply
+                        .as_ref()
+                        .map_or(&draft.text, |quote| &quote.body)
+                }
+            })
             .unwrap_or(&room.preview)
             .chars()
             .take(120)
@@ -233,9 +280,14 @@ impl Workspace {
         };
         let summary = row()
             .gap_1()
-            .when(draft.is_some(), |s| {
+            .when_some(draft, |s, draft| {
+                let state = if draft.mode.edit.is_some() {
+                    "编辑中"
+                } else {
+                    "草稿"
+                };
                 s.child(
-                    label("草稿", 12., t.link)
+                    label(state, 12., t.link)
                         .flex_none()
                         .font_weight(FontWeight::MEDIUM),
                 )
@@ -401,7 +453,7 @@ impl Workspace {
             )
             .child(
                 tool("logout", "logout", "退出登录")
-                    .disabled(self.busy())
+                    .disabled(self.busy() || self.forwarding.is_some())
                     .on_click(cx.listener(|this, _, w, cx| this.confirm_logout(w, cx))),
             );
         col()
@@ -426,7 +478,19 @@ impl Workspace {
             .key_context("SableWorkspace")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &FindMessages, w, cx| this.show_history(w, cx)))
-            .on_action(cx.listener(|this, _: &CloseSearch, w, cx| this.close_drawer(w, cx)))
+            .on_action(cx.listener(|this, _: &CloseSearch, w, cx| {
+                if let Screen::Chat(chat) = &this.screen
+                    && chat.drawer.active.is_none()
+                    && chat
+                        .selected
+                        .as_ref()
+                        .is_some_and(|s| !s.selection.is_empty())
+                {
+                    this.cancel_mode(w, cx);
+                } else {
+                    this.close_drawer(w, cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &gpui_component::input::Escape, w, cx| {
                     this.close_drawer(w, cx)

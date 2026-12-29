@@ -1,4 +1,4 @@
-"""Run native E2EE and cold restore against a disposable Synapse.
+"""Run native E2EE, message actions and cold restore against a disposable Synapse.
 
 From the repository root, with Rust and a Python 3.12 virtualenv:
     python -m pip install matrix-synapse==1.143.0 prometheus-client==0.21.1
@@ -95,18 +95,25 @@ def prepare(work, port):
             "username": name, "password": password, "auth": {"type": "m.login.dummy"},
         }) for name, password in passwords.items()
     ]
-    room = request(port, "v3/createRoom", {
-        "name": "Native loopback",
-        "preset": "private_chat",
-        "creation_content": {"m.federate": False},
-        "invite": [bob["user_id"]],
-        "initial_state": [{
-            "type": "m.room.encryption", "state_key": "",
-            "content": {"algorithm": "m.megolm.v1.aes-sha2"},
-        }],
-    }, alice["access_token"])["room_id"]
+
+    def encrypted_room(name):
+        room = request(port, "v3/createRoom", {
+            "name": name,
+            "preset": "private_chat",
+            "creation_content": {"m.federate": False},
+            "invite": [bob["user_id"]],
+            "initial_state": [{
+                "type": "m.room.encryption", "state_key": "",
+                "content": {"algorithm": "m.megolm.v1.aes-sha2"},
+            }],
+        }, alice["access_token"])["room_id"]
+        request(port, "v3/rooms/" + quote(room, safe="") + "/join", {}, bob["access_token"])
+        return room
+
+    room = encrypted_room("Native loopback")
+    safe = encrypted_room("Encrypted batch destination")
+    (work / "safe.txt").write_text(safe)
     path = "v3/rooms/" + quote(room, safe="")
-    request(port, path + "/join", {}, bob["access_token"])
     members = request(port, path + "/joined_members", token=alice["access_token"])["joined"]
     if set(members) != {alice["user_id"], bob["user_id"]}:
         raise RuntimeError("Expected both disposable users in the room")
@@ -132,10 +139,10 @@ def prepare(work, port):
         request(port, "v3/logout", {}, account["access_token"])
     (work / "passwords.json").write_text(json.dumps(passwords))
     (work / "sample.png").write_bytes(PNG)
-    return room, passwords["bob"]
+    return room, safe, bridge, passwords["bob"]
 
 
-def verify_ciphertext(port, room, password, received):
+def verify_events(port, room, safe, bridge, password, received):
     # Independent raw reads after both native processes have exited.
     token = request(port, "v3/login", {
         "type": "m.login.password", "identifier": {"type": "m.id.user", "user": "bob"},
@@ -153,6 +160,27 @@ def verify_ciphertext(port, room, password, received):
                 or {"body", "file", "url", "msgtype"}.intersection(content)):
             raise RuntimeError(f"Expected an encrypted {key} event on the server")
 
+    def timeline(room_id):
+        path = f"v3/rooms/{quote(room_id, safe='')}/messages?dir=b&limit=100"
+        events = request(port, path, token=token)["chunk"]
+        return [event for event in events if "state_key" not in event]
+
+    if any(event["type"] == "m.room.message" for event in timeline(room)):
+        raise RuntimeError("Plaintext message in the encrypted source room")
+
+    # Both the declined batch (safe destination first) and stale consent must
+    # send nothing. Only the final confirmed forward should reach Synapse.
+    if timeline(safe):
+        raise RuntimeError("A declined batch partially sent to the encrypted destination")
+    messages = timeline(bridge)
+    if len(messages) != 1 or messages[0]["type"] != "m.room.message":
+        raise RuntimeError("Expected exactly one message in the plaintext room")
+    message = messages[0]
+    content = message["content"]
+    if (message["sender"] != f"@bob:{host}" or content["msgtype"] != "m.text"
+            or not content["body"] or room in json.dumps(content) or "m.relates_to" in content):
+        raise RuntimeError("Unexpected plaintext forward of private reply")
+
     media = urlsplit(received["mxc"])
     if media.scheme != "mxc" or media.netloc != host or not media.path[1:].isalnum():
         raise RuntimeError("Expected local encrypted media")
@@ -167,7 +195,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sable-loopback-") as directory:
         work = Path(directory)
         with synapse(work) as port:
-            room, password = prepare(work, port)
+            room, safe, bridge, password = prepare(work, port)
             env = dict(os.environ, NO_PROXY=HOST, no_proxy=HOST, SABLE_LOOPBACK_DIR=directory,
                        SABLE_LOOPBACK_PORT=str(port), SABLE_LOOPBACK_ROOM=room)
             cmd = ["cargo", "test", "--locked", "--no-default-features", "--test", "loopback",
@@ -176,8 +204,9 @@ def main():
             (work / "passwords.json").unlink()
             subprocess.run([*cmd, "encrypted_restore"], cwd=NATIVE, env=env, check=True)
             received = json.loads((work / "restored.json").read_text())
-            verify_ciphertext(port, room, password, received)
-    print("Verified native E2EE, cold restore, and server ciphertext for text and PNG.")
+            verify_events(port, room, safe, bridge, password, received)
+    print("Verified encrypted text and PNG, replies, edits, reactions, redaction, "
+          "guarded forwarding, cold restore and search.")
 
 
 if __name__ == "__main__":
