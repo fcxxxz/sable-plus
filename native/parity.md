@@ -10,7 +10,7 @@
 - [ ] **P02** 在 macOS 按 ⌘⇧S、Windows 按 Ctrl+Shift+S → 后台唤起、最小化恢复、前台隐藏。关闭「桌面 → 窗口」开关或退出后释放组合键，Linux 无此开关。 `electron/src/window-hotkey.ts`
 - [ ] **P03** 消息搜索切换本房间和全部房间，保留关键词与发送者条件 → 结果范围对应，按相关度、最新、最早均可重排。 `src/lib/features/search/SearchView.svelte`
 - [ ] **P04** 允许服务器搜索，在单房间为同一关键词建立超过 30 条本地索引记录，让服务器首屏成功返回空 → 最新或相关度排序只补查本地一次，翻页沿用来源和顺序。最早排序、仅本地、服务器已有结果后翻到末页均不重复补查。 `src/lib/features/search/message-search.svelte.ts`
-- [ ] **P05** 按昵称及 MXID 搜同名成员，复制其中一人的 ID，关闭显示 ID 后重开 → 默认同时显示昵称和 MXID，复制不打开资料卡，显示偏好保留，匹配数与总数分开。 `src/lib/features/room/members/MembersDrawer.svelte`
+- [x] **P05** 按昵称及 MXID 搜同名成员，复制其中一人的 ID，关闭显示 ID 后重开 → 默认同时显示昵称和 MXID，复制不打开资料卡，显示偏好保留，匹配数与总数分开。 `src/lib/features/room/members/MembersDrawer.svelte`
 - [ ] **P06** 在大群滚动、过滤、切换在线分组 → 未知状态不误判离线，每次只为可见成员补查至多 20 人，状态返回引起的重排不连续触发请求。 `src/lib/features/room/members/visible-member-presence.ts`
 - [ ] **P07** 比较 Pylon 和普通房间中权力等级 75、50、100 的成员 → Pylon 分别显示群主、管理员、Matrix 房管，自定义标签优先，实际授权不变。 `src/lib/features/room/members/power-tags.ts`
 - [ ] **P08** 分别拖动成员、讨论串和搜索面板，缩窄再放宽窗口 → 输入区可用，成员筛选、搜索条件和排序仍在，重开恢复已提交的宽度。 `src/lib/features/room/room-panel-size.svelte.ts`
@@ -18,7 +18,7 @@
 - [ ] **P10** 点击加密房间内已解密的 PNG 原图，再测伪装位图的文件、SVG 和超过 100 MiB 的图片 → 系统看图程序只接收合规原图，失败有提示，私有临时副本 15 分钟后或退出时清理。 `electron/src/system-image.ts`
 - [ ] **P11** 按房名、房间 ID、别名及私聊对象搜索转发目标，跨筛选多选 → 仅已加入的非空间房间可收件，保留选择，可按消息限制选择是否附带来源。 `src/lib/features/room/messages/MessageForwardDialog.svelte`
 - [ ] **P12** 从加密或加密状态未知的房间单条及批量转发到混合目标 → 逐一列出明文和状态未知的目标，明确确认前拦截发送，更改选择后须重确认，取消时对端无消息。 `src/lib/features/room/messages/MessageForwardDialog.svelte`
-- [ ] **P13** 对比 Pylon 用户发送的纯文本「[Chat History]」、同名链接和其他用户发送的同名文本 → 只对桥接占位消息解释记录缺失，保留真实链接及普通文本。 `src/lib/features/room/timeline/TimelineMessage.svelte`
+- [x] **P13** 对比 Pylon 用户发送的纯文本「[Chat History]」、同名链接和其他用户发送的同名文本 → 只对桥接占位消息解释记录缺失，保留真实链接及普通文本。 `src/lib/features/room/timeline/TimelineMessage.svelte`
 - [ ] **P14** 用鼠标和键盘打开富文本中的行内图片，再试受剧透保护、带链接的图片和自定义表情 → 普通图片可查看，剧透先揭示，链接和表情保留原行为。 `src/lib/features/room/messages/FormattedBody.svelte`
 - [ ] **P15** 折叠侧栏并缩窄窗口，从图标打开搜索、成员和房间设置，展开再收起编辑器 → 图标有对应提示，工具栏可换行，选中状态和读屏动作名随操作更新。 `src/lib/features/sidebar/RoomNavActions.svelte`、`src/lib/features/room/RoomHeader.svelte`、`src/lib/features/composer/ComposerField.svelte`
 

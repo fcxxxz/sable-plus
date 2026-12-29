@@ -452,6 +452,12 @@ impl Workspace {
                     .tooltip(move |w, cx| Tooltip::new(identity.clone()).build(w, cx)),
             )
             .child(
+                tool("desktop-settings", "settings", "桌面设置")
+                    .debug_selector(|| "desktop-settings".into())
+                    .disabled(self.signing_out)
+                    .on_click(cx.listener(|this, _, w, cx| this.settings(w, cx))),
+            )
+            .child(
                 tool("logout", "logout", "退出登录")
                     .disabled(self.busy() || self.forwarding.is_some())
                     .on_click(cx.listener(|this, _, w, cx| this.confirm_logout(w, cx))),
@@ -476,6 +482,7 @@ impl Workspace {
             .relative()
             .size_full()
             .key_context("SableWorkspace")
+            .on_action(|_: &gpui_component::input::Enter, _, cx| cx.stop_propagation())
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &FindMessages, w, cx| this.show_history(w, cx)))
             .on_action(cx.listener(|this, _: &CloseSearch, w, cx| {

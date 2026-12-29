@@ -45,6 +45,9 @@ impl AssetSource for Assets {
             "unlock" => stroke!(
                 "M7 10V7a5 5 0 0 1 9.6-2M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2ZM12 15v1.5"
             ),
+            "settings" => stroke!(
+                "M3 5h6M13 5h8M9 3v4h4V3ZM3 12h11M18 12h3M14 10v4h4v-4ZM3 19h3M10 19h11M6 17v4h4v-4Z"
+            ),
             "eye" => stroke!("M2 12Q12-4 22 12Q12 28 2 12ZM9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0"),
             "hide" => stroke!(
                 "M3 3l18 18M7 7Q4 9 2 12Q8 21 16 18M10 5Q17 4 22 12L19 16M9 10a3 3 0 0 0 5 5"

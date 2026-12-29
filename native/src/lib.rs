@@ -6,6 +6,7 @@ mod forwarding;
 mod media;
 pub mod members;
 mod messages;
+pub mod preferences;
 pub mod rich;
 pub mod search;
 pub mod syntax;

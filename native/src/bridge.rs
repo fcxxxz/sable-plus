@@ -105,6 +105,7 @@ pub enum Command {
 }
 
 pub enum Update {
+    Preferences(crate::preferences::Preferences),
     SignedOut,
     SignedIn {
         user: String,
@@ -175,7 +176,7 @@ impl Drop for Worker {
     }
 }
 
-fn profile() -> Result<PathBuf> {
+pub(crate) fn profile() -> Result<PathBuf> {
     let dirs = ProjectDirs::from("io.github", "fcxxxz", "sable-plus-native")
         .context("无法定位用户的应用目录")?;
     Ok(dirs.data_local_dir().to_owned())
@@ -227,6 +228,10 @@ fn run(
                 .context("无法打开 Sable Plus Native 的本地密钥，请解锁系统钥匙串")
         })?;
         crate::media::clean(&path.join("temporary-viewed-images"));
+        // Only the instance holding the profile lock may register global keys.
+        let _ = updates.try_send(Update::Preferences(crate::preferences::Preferences::load(
+            &path,
+        )));
         tokio::select! {
             _ = stopped => (),
             _ = Box::pin(drive(&mut client, commands, updates)) => (),

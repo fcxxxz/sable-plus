@@ -171,6 +171,7 @@ impl MessageMenu {
     fn quick(self: &Rc<Self>, op: Operation) -> Button {
         let (text, glyph) = op.label();
         tool(glyph, glyph, text)
+            .debug_selector(|| format!("message-{glyph}"))
             .xsmall()
             .tab_stop(false)
             .on_click(self.click(op))

@@ -14,7 +14,7 @@ pub(super) enum Panel {
 pub(super) struct Drawer {
     pub active: Option<Panel>,
     pub dragging: bool,
-    share: f32,
+    pub(super) share: f32,
 }
 
 impl Default for Drawer {
@@ -29,6 +29,14 @@ impl Default for Drawer {
 
 fn available(width: Pixels) -> Pixels {
     width - workspace::sidebar_width(width).unwrap_or_default()
+}
+
+fn fraction(width: Pixels, size: Pixels) -> f32 {
+    let area = available(width);
+    if area < px(MIN_PANEL + MIN_CHAT + HANDLE) {
+        return INITIAL_SHARE;
+    }
+    f32::from(size.clamp(px(MIN_PANEL), area - px(MIN_CHAT + HANDLE))) / f32::from(area)
 }
 
 fn split(width: Pixels, share: f32) -> Option<Pixels> {
@@ -65,6 +73,29 @@ impl Drawer {
         let t = cx.theme().colors;
         row()
             .id("drawer-handle")
+            .debug_selector(|| "drawer-handle".into())
+            .tab_index(0)
+            .focus(move |s| s.bg(t.ring.opacity(0.5)))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if e.keystroke.modifiers.modified() {
+                    return;
+                }
+                let Screen::Chat(chat) = &this.screen else {
+                    return;
+                };
+                let width = w.viewport_size().width;
+                let Some(current) = chat.drawer.split_width(width) else {
+                    return;
+                };
+                let share = match e.keystroke.key.as_str() {
+                    "left" => fraction(width, current + px(16.)),
+                    "right" => fraction(width, current - px(16.)),
+                    "enter" => INITIAL_SHARE,
+                    _ => return,
+                };
+                this.set_share(share, w, cx);
+                cx.stop_propagation();
+            }))
             .flex_none()
             .h_full()
             .w(px(HANDLE))
@@ -80,7 +111,7 @@ impl Drawer {
                     if let Screen::Chat(chat) = &mut this.screen {
                         w.prevent_default();
                         if event.click_count > 1 {
-                            chat.drawer.share = INITIAL_SHARE;
+                            this.set_share(INITIAL_SHARE, w, cx);
                         } else {
                             chat.drawer.dragging = true;
                         }
@@ -106,16 +137,20 @@ pub(super) fn drag_overlay(cx: &mut Context<Desktop>) -> Stateful<Div> {
             chat.drawer.dragging = event.dragging();
             if chat.drawer.dragging {
                 let x = width - event.position.x - px(HANDLE / 2.);
-                chat.drawer.share = (f32::from(x) / f32::from(available(width))).clamp(0., 1.);
+                chat.drawer.share = fraction(width, x);
+            } else {
+                let share = chat.drawer.share;
+                this.set_share(share, w, cx);
             }
             cx.notify();
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, w, cx| {
                 if let Screen::Chat(chat) = &mut this.screen {
                     chat.drawer.dragging = false;
-                    cx.notify();
+                    let share = chat.drawer.share;
+                    this.set_share(share, w, cx);
                 }
             }),
         )

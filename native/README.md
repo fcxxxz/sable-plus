@@ -28,12 +28,21 @@ cargo run --locked
 - 转发可跨筛选选择多个会话。来源可能加密而接收方无法确认加密时，先核对风险列表。内容修订或目标变化会使旧确认失效。若只有部分转发成功，请按失败明细单独处理。
 - 搜索换页时保留已有结果，索引变化后可手动刷新。首次打开实时会话且可见消息不足 20 条时，后台补取一页，不自动连续翻页。
 
+## 桌面偏好
+
+会话列表左下角的设置按钮可开关成员 Matrix ID、恢复侧面板宽度和管理唤窗快捷键。拖动搜索或成员面板分隔线，松开后保存。用 Tab 选中分隔线后，左右方向键可调整宽度，回车恢复默认。
+
+为与在用的 Electron 客户端共存，Native 初次启动不占用全局快捷键。开启后，macOS 使用 ⌘⇧S，Windows 使用 Ctrl+Shift+S。再次按键隐藏前台窗口，关闭开关或退出应用会释放快捷键。注册失败时可以在设置中重试。偏好只保存在 Native 的本地配置目录。
+
 ## 验证和打包
+
+界面回归使用 GPUI 的 TestAppContext。每个用例在进程内创建虚拟窗口，使用内存中的焦点、输入和剪贴板以及独立的临时配置目录。测试不会注册系统快捷键，图片打开动作只检查发给核心的请求。涉及系统唤窗、系统看图、输入法和真实显卡的验收要在独立桌面环境进行。
 
 ```sh
 cargo fmt --check
-cargo clippy --locked --all-targets --no-deps -- -D warnings
-cargo test --locked
+cargo clippy --locked --features ui-tests --all-targets --no-deps -- -D warnings
+cargo test --locked --features ui-tests
+cargo test --locked --features ui-tests --bin sable-plus-native ui::headless
 ```
 
 双账号加密测试需要独立的 Python 3.12 环境，临时 Synapse 只监听回环地址。以下命令适用于 macOS，脚本会在退出时清理测试目录。

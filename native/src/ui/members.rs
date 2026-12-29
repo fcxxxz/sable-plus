@@ -15,6 +15,7 @@ struct Load {
 }
 
 pub(super) struct Members {
+    pub(super) show_mxid: bool,
     room: String,
     query: Entity<InputState>,
     rows: Vec<Member>,
@@ -99,6 +100,7 @@ impl Members {
         })
         .detach();
         Self {
+            show_mxid: true,
             room: String::new(),
             query,
             rows: vec![],
@@ -198,6 +200,7 @@ impl Members {
         let role_tip = format!("{} · 权限等级 {}", m.role, m.level);
         let identity = format!("{}\n{}", m.name, id);
         let text = col()
+            .debug_selector(|| format!("member-text-{index}"))
             .flex_1()
             .min_w_0()
             .gap_0p5()
@@ -225,13 +228,16 @@ impl Members {
                         .tooltip(move |w, cx| Tooltip::new(role_tip.clone()).build(w, cx)),
                     ),
             )
-            .child(
-                label(id.clone(), 12., t.muted_foreground)
-                    .id(("identity", index))
-                    .w_full()
-                    .truncate()
-                    .tooltip(move |w, cx| Tooltip::new(identity.clone()).build(w, cx)),
-            )
+            .when(self.show_mxid, |s| {
+                s.child(
+                    label(id.clone(), 12., t.muted_foreground)
+                        .id(("identity", index))
+                        .debug_selector(|| format!("member-id-{index}"))
+                        .w_full()
+                        .truncate()
+                        .tooltip(move |w, cx| Tooltip::new(identity.clone()).build(w, cx)),
+                )
+            })
             .child(details);
         div().h(px(ROW_HEIGHT)).w_full().px_2().py_0p5().child(
             row()
@@ -244,8 +250,8 @@ impl Members {
                 .child(text)
                 .child(
                     tool(("copy-member", index), "copy", "复制 Matrix ID")
+                        .debug_selector(|| format!("copy-member-{index}"))
                         .small()
-                        .tab_stop(false)
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(id.clone()))
                         }),
@@ -305,12 +311,27 @@ impl Members {
         };
         let id = self.room.clone();
         let heading = row()
+            .debug_selector(|| format!("members-{}-of-{}", self.filtered.len(), self.rows.len()))
             .gap_2()
             .child(title("房间成员", 17., cx))
             .when(self.loading.is_none() && self.error.is_none(), |s| {
                 s.child(label(count, 13., t.muted_foreground))
             })
             .child(div().flex_1())
+            .child(
+                tool(
+                    "member-id-visibility",
+                    if self.show_mxid { "hide" } else { "eye" },
+                    if self.show_mxid {
+                        "隐藏 Matrix ID"
+                    } else {
+                        "显示 Matrix ID"
+                    },
+                )
+                .debug_selector(|| "toggle-mxid".into())
+                .small()
+                .on_click(cx.listener(|this, _, w, cx| this.set_ids(!this.prefs.show_mxid, w, cx))),
+            )
             .child(
                 tool("reload-members", "refresh", "刷新成员列表")
                     .small()

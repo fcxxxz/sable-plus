@@ -345,6 +345,7 @@ impl Renderer<'_> {
                     let mut spoiler = col().w_full().flex_none().gap_1().child(
                         row()
                             .id("toggle-spoiler")
+                            .debug_selector(|| "spoiler".into())
                             .w_full()
                             .gap_1p5()
                             .rounded_md()
@@ -431,6 +432,7 @@ impl Renderer<'_> {
         }
         let picture = row()
             .id("inline-image")
+            .debug_selector(|| "inline-image".into())
             .w_full()
             .gap_1p5()
             .rounded_md()

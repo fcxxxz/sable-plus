@@ -2,13 +2,18 @@ mod actions;
 mod draft;
 mod drawer;
 mod forward;
+#[cfg(all(test, feature = "ui-tests"))]
+mod headless;
 mod history;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod hotkey;
 mod images;
 mod login;
 mod members;
 mod menu;
 mod reactions;
 mod rich;
+mod settings;
 mod style;
 mod timeline;
 mod workspace;
@@ -44,6 +49,13 @@ enum Screen {
 }
 
 pub struct Desktop {
+    prefs: sable_plus_native::preferences::Preferences,
+    #[cfg(test)]
+    test_profile: tempfile::TempDir,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    hotkey: hotkey::Shortcut,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    hotkey_error: Option<&'static str>,
     tx: Sender<Command>,
     screen: Screen,
     next_search: u64,
@@ -87,7 +99,16 @@ impl Desktop {
             });
         })
         .detach();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        hotkey::Shortcut::listen(window, cx);
         Self {
+            prefs: Default::default(),
+            #[cfg(test)]
+            test_profile: tempfile::tempdir().unwrap(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            hotkey: Default::default(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            hotkey_error: None,
             tx,
             screen: Screen::Restoring,
             next_search: 0,
@@ -158,6 +179,7 @@ impl Desktop {
 
     fn receive(&mut self, event: Update, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            Update::Preferences(prefs) => self.restore_preferences(prefs),
             Update::SignedOut => {
                 if window.has_active_dialog(cx) {
                     window.close_all_dialogs(cx);
@@ -172,7 +194,10 @@ impl Desktop {
             }
             Update::SignedIn { user, server } => {
                 self.issue = None;
-                self.screen = Screen::Chat(Box::new(Workspace::new(user, server, window, cx)));
+                let mut chat = Workspace::new(user, server, window, cx);
+                chat.drawer.share = self.prefs.panel_share;
+                chat.members.show_mxid = self.prefs.show_mxid;
+                self.screen = Screen::Chat(Box::new(chat));
             }
             Update::Failed {
                 action: "startup" | "worker",

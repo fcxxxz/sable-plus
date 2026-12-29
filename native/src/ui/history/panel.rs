@@ -35,6 +35,7 @@ fn preview(body: &str, query: &str) -> String {
 
 fn option(id: &'static str, text: &'static str, selected: bool) -> Button {
     Button::new(id)
+        .debug_selector(|| id.to_owned())
         .small()
         .label(text)
         .flex_1()
@@ -209,6 +210,7 @@ impl History {
         let fill = if selected { t.accent } else { t.list_hover };
         col()
             .id(("result", index))
+            .debug_selector(|| format!("hit-{index}"))
             .tab_index(9)
             .focus(move |s| s.bg(t.accent))
             .gap_1()
@@ -345,6 +347,7 @@ impl History {
             .border_color(t.border)
             .child(
                 Button::new("previous-page")
+                    .debug_selector(|| "previous-page".into())
                     .label("上一页")
                     .small()
                     .disabled(index == 0 || locked)
@@ -359,6 +362,7 @@ impl History {
             ))
             .child(
                 Button::new("next-page")
+                    .debug_selector(|| "next-page".into())
                     .label("下一页")
                     .small()
                     .disabled(!page.more || locked)
@@ -374,6 +378,9 @@ impl History {
             .overflow_hidden()
             .bg(cx.theme().background)
             .key_context("SableHistory")
+            // Single-line inputs emit PressEnter and then propagate the action.
+            // Consume it here so the IME cannot insert a newline into the query.
+            .on_action(|_: &gpui_component::input::Enter, _, cx| cx.stop_propagation())
             .on_action(cx.listener(|this, _: &OpenSearchResult, w, cx| this.jump_to_first(w, cx)))
             .child(self.controls(chat, cx))
             .child(self.body(chat, cx))

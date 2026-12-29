@@ -211,6 +211,7 @@ impl Login {
         col().size_full().bg(cx.theme().muted).child(
             col()
                 .id("sign-in-page")
+                .on_action(|_: &gpui_component::input::Enter, _, cx| cx.stop_propagation())
                 .size_full()
                 .overflow_y_scroll()
                 .child(

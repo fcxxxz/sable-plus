@@ -325,6 +325,7 @@ impl ForwardDialog {
         };
         div().w_full().h(px(52.)).py_0p5().child(
             Checkbox::new(("forward-room", index))
+                .debug_selector(|| format!("recipient-{index}"))
                 .w_full()
                 .h_full()
                 .items_center()
@@ -474,6 +475,7 @@ impl ForwardDialog {
                 let count = required.unprotected.len();
                 s.child(
                     Checkbox::new("forward-confirm")
+                        .debug_selector(|| "forward-confirm".into())
                         .small()
                         .my_1()
                         .cursor_pointer()
@@ -492,6 +494,7 @@ impl Render for ForwardDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme().colors;
         let close = Button::new("cancel-forward")
+            .debug_selector(|| "cancel-forward".into())
             .ghost()
             .label("取消")
             .on_click(|_, window, cx| window.close_dialog(cx));
@@ -510,6 +513,7 @@ impl Render for ForwardDialog {
         };
         let Some(review) = self.review(desktop.read(cx)) else {
             return body
+                .debug_selector(|| "stale-forward".into())
                 .child(label(
                     "会话或消息已变化，请重新选择要转发的消息。",
                     14.,
@@ -614,6 +618,7 @@ impl Render for ForwardDialog {
                 .child(close)
                 .child(
                     Button::new("submit-forward")
+                        .debug_selector(|| "submit-forward".into())
                         .primary()
                         .icon(Icon::default().path("forward"))
                         .label("转发")
