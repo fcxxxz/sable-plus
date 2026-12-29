@@ -36,13 +36,13 @@
 
 ## 身份验证与加密
 
-- [ ] **K01** 查看已登录设备，重命名、单选及批量撤销其他会话 → 当前设备可辨认，取消不撤销，确认并完成认证后列表与另一端一致。 `src/lib/features/settings/DevicesSettings.svelte`
-- [ ] **K02** 两端发起和接受验证，分别比较表情、扫码，测试不匹配及超时 → 仅双方完成确认后标记可信，取消能重试。 `src/lib/features/settings/DeviceVerificationDialog.svelte`
+- [x] **K01** 查看已登录设备，重命名、单选及批量撤销其他会话 → 当前设备可辨认，取消不撤销，确认并完成认证后列表与另一端一致。 `src/lib/features/settings/DevicesSettings.svelte`
+- [x] **K02** 两端发起和接受验证，分别比较表情、扫码，测试不匹配及超时 → 仅双方完成确认后标记可信，取消能重试。 `src/lib/features/settings/DeviceVerificationDialog.svelte`
 - [x] **K03** 设置恢复密钥，在新设备先输错再解锁并下载备份 → 错误明确，显示进度和失败数，已备份历史恢复可读，无密钥消息给出无法解密提示。 `src/lib/features/settings/KeyBackupSettings.svelte`、`src/lib/features/room/timeline/UndecryptableNotice.svelte`
-- [ ] **K04** 用口令导出单房间和全部密钥，换设备用错误及正确口令导入 → 拒绝错误口令，导入结果与解密范围匹配。 `src/lib/features/settings/RoomKeyFile.svelte`、`src/lib/features/room/settings/RoomKeyExportDialog.svelte`
+- [x] **K04** 用口令导出单房间和全部密钥，换设备用错误及正确口令导入 → 拒绝错误口令，导入结果与解密范围匹配。 `src/lib/features/settings/RoomKeyFile.svelte`、`src/lib/features/room/settings/RoomKeyExportDialog.svelte`
 - [ ] **K05** 在支持的服务器开关「离线时接收密钥」，再取消和确认身份重置 → 缺恢复密钥时有提示，重置有风险说明，确认后信任状态更新。 `src/lib/features/settings/DehydratedDeviceSettings.svelte`、`src/lib/features/settings/ResetIdentityDialog.svelte`
 - [ ] **K06** 从成员卡查看并屏蔽或解除屏蔽设备，让已验证联系人变更身份后再发消息 → 显示身份变化、受影响成员和发送阻断原因，未经选择不绕过验证。 `src/lib/features/room/members/UserSecurityDialog.svelte`、`src/lib/features/room/timeline/TimelineSendFailure.svelte`
-- [ ] **K07** 对照私密、公开、未知状态房间，在测试房间取消再确认开启端到端加密 → 标题栏不误报，开启后消息和附件能由可信端解密，界面不提供关闭加密操作。 `src/lib/features/room/RoomHeader.svelte`、`src/lib/features/room/settings/RoomEncryptionSettings.svelte`
+- [x] **K07** 对照私密、公开、未知状态房间，在测试房间取消再确认开启端到端加密 → 标题栏不误报，开启后消息和附件能由可信端解密，界面不提供关闭加密操作。 `src/lib/features/room/RoomHeader.svelte`、`src/lib/features/room/settings/RoomEncryptionSettings.svelte`
 
 ## 导航、搜索与收件箱
 

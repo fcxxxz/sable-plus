@@ -84,19 +84,7 @@ impl Panel {
         self.busy = true;
         let import = matches!(scope, Scope::Import);
         let picker = if import {
-            let chosen = cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some("选择加密密钥文件".into()),
-            });
-            cx.spawn(async move |_, _| {
-                chosen
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .map(|files| files.and_then(|mut files| files.pop()))
-            })
+            crate::ui::files::choose(cx, "选择加密密钥文件")
         } else {
             let home = directories::UserDirs::new()
                 .map(|d| d.document_dir().unwrap_or(d.home_dir()).to_owned())

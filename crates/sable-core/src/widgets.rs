@@ -157,6 +157,16 @@ struct ManagerIn {
     ui_url: String,
 }
 
+// A server explicitly running HTTP on a loopback port cannot also complete
+// a TLS handshake on that port. Keep normal HTTPS discovery for every other
+// authority, including a delegated homeserver on another local port.
+fn same_local_http_listener(named: &url::Url, endpoint: &url::Url) -> bool {
+    endpoint.scheme() == "http"
+        && matches!(endpoint.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        && named.host() == endpoint.host()
+        && named.port_or_known_default() == endpoint.port_or_known_default()
+}
+
 async fn fetch_well_known(client: &matrix_sdk::Client, base: &url::Url) -> Option<Value> {
     let response = client
         .http_client()
@@ -803,6 +813,11 @@ impl SignedIn {
             .user_id()
             .and_then(|user| url::Url::parse(&format!("https://{}", user.server_name())).ok());
         let advertised = url::Url::parse(client.homeserver().as_str()).ok();
+        let named = named.filter(|name| {
+            advertised
+                .as_ref()
+                .is_none_or(|endpoint| !same_local_http_listener(name, endpoint))
+        });
         for base in named.into_iter().chain(advertised) {
             if let Some(well_known) = fetch_well_known(client, &base).await {
                 return Ok(Some(well_known));

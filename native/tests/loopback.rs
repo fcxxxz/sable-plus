@@ -621,23 +621,48 @@ async fn accounts_restore() -> Result<()> {
         .await
         .is_err()
     );
-    let revoke = |password| Request::Revoke {
-        devices: vec![bob.device_id.clone()],
-        password,
-    };
-    let mut result = execute(&other.core, revoke(None)).await?;
-    if matches!(
-        result,
-        Response::Revoke {
-            challenge: true,
-            ..
-        }
-    ) {
-        result = execute(&other.core, revoke(Some(password.into()))).await?;
+    let extra = Client::open(&fixture.directory.join("extra-bob"))?;
+    let extra_info = extra
+        .login(&format!("http://{}", fixture.host), "bob", password.into())
+        .await?;
+    extra.shutdown().await;
+    let requested = vec![bob.device_id.clone(), extra_info.device_id.clone()];
+    let mut result = execute(
+        &other.core,
+        Request::Revoke {
+            devices: requested.clone(),
+            password: None,
+        },
+    )
+    .await?;
+    if let Response::Revoke {
+        remaining,
+        challenge: true,
+        ..
+    } = &result
+    {
+        result = execute(
+            &other.core,
+            Request::Revoke {
+                devices: remaining.clone(),
+                password: Some(password.into()),
+            },
+        )
+        .await?;
     }
     ensure!(
         matches!(result,Response::Revoke{remaining,error:None,..} if remaining.is_empty()),
         "revocation failed"
+    );
+    let Response::Overview(after) = execute(&other.core, Request::Overview).await? else {
+        unreachable!()
+    };
+    ensure!(
+        after.devices.iter().any(|d| d.is_own)
+            && !after
+                .devices
+                .iter()
+                .any(|d| requested.contains(&d.device_id.to_string()))
     );
     timeout(WAIT, async {
         loop {
@@ -913,5 +938,284 @@ async fn recover_history() -> Result<()> {
     .await?;
     offline.shutdown().await;
     fs::write(fixture.directory.join("restored-history"), b"ok")?;
+    Ok(())
+}
+
+use sable_core::protocol::VerificationView as Phase;
+use sable_plus_native::verification::{self, Action};
+
+async fn phase(
+    client: &mut Client,
+    flow: &str,
+    label: &'static str,
+    want: impl Fn(&Phase) -> bool,
+) -> Result<Phase> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let CoreEvent::Verification {
+            user_id,
+            flow_id,
+            state,
+        } = timeout_at(deadline, client.events.recv())
+            .await
+            .context(label)?
+            .context("events closed")?
+            && flow_id == flow
+            && client.core.user_id().as_ref() == Some(&user_id)
+        {
+            if want(&state) {
+                return Ok(state);
+            }
+            ensure!(
+                !matches!(state, Phase::Done | Phase::Cancelled { .. }),
+                "unexpected verification end during {label}"
+            );
+        }
+    }
+}
+
+async fn new_device(fixture: &Fixture, name: &str) -> Result<(Client, SessionInfo)> {
+    let passwords: Value =
+        serde_json::from_slice(&fs::read(fixture.directory.join("passwords.json"))?)?;
+    let mut client = Client::open(&fixture.directory.join(name))?;
+    let info = client
+        .login(
+            &format!("http://{}", fixture.host),
+            "alice",
+            passwords["alice"].as_str().unwrap().into(),
+        )
+        .await?;
+    timeout(WAIT, fixture.subscribe(&mut client)).await??;
+    Ok((client, info))
+}
+
+async fn begin_verification(
+    first: &mut Client,
+    second: &mut Client,
+    target: &SessionInfo,
+) -> Result<String> {
+    use sable_plus_native::security::{Request, Response, execute};
+    timeout(WAIT, async {
+        loop {
+            if let Response::Overview(info) = execute(&first.core, Request::Overview).await?
+                && info
+                    .devices
+                    .iter()
+                    .any(|d| d.device_id.as_str() == target.device_id && d.has_keys)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("wait for device keys")??;
+    let flow = verification::start(&first.core, target.device_id.clone()).await?;
+    phase(second, &flow, "request", |p| {
+        matches!(
+            p,
+            Phase::Requested {
+                initiated_by_us: false,
+                is_self: true
+            }
+        )
+    })
+    .await?;
+    verification::answer(&second.core, flow.clone(), Action::Accept).await?;
+    Ok(flow)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires test_verification in tests/loopback.py"]
+async fn verify_devices() -> Result<()> {
+    use sable_plus_native::security::{Request, execute};
+    let fixture = Fixture::open()?;
+    let (mut first, _) = new_device(&fixture, "primary").await?;
+    execute(&first.core, Request::Enable).await?;
+    let (mut second, target) = new_device(&fixture, "sas").await?;
+    for mismatch in [true, false] {
+        let flow = begin_verification(&mut first, &mut second, &target).await?;
+        let choice = phase(&mut first, &flow, "SAS choice", |p| {
+            matches!(
+                p,
+                Phase::Choose {
+                    can_compare: true,
+                    ..
+                } | Phase::Compare { .. }
+            )
+        })
+        .await?;
+        let left = if matches!(choice, Phase::Compare { .. }) {
+            choice
+        } else {
+            verification::answer(&first.core, flow.clone(), Action::StartComparison).await?;
+            phase(&mut first, &flow, "first compare", |p| {
+                matches!(p, Phase::Compare { .. })
+            })
+            .await?
+        };
+        let right = phase(&mut second, &flow, "second compare", |p| {
+            matches!(p, Phase::Compare { .. })
+        })
+        .await?;
+        let (
+            Phase::Compare {
+                emojis: a,
+                decimals: l,
+            },
+            Phase::Compare {
+                emojis: b,
+                decimals: r,
+            },
+        ) = (left, right)
+        else {
+            unreachable!()
+        };
+        ensure!(
+            l == r && a.len() == 7 && a.iter().map(|e| &e.symbol).eq(b.iter().map(|e| &e.symbol)),
+            "comparison failed"
+        );
+        if mismatch {
+            verification::answer(&second.core, flow.clone(), Action::Mismatch).await?;
+            phase(&mut first, &flow, "mismatch on first", |p| {
+                matches!(p, Phase::Cancelled { .. })
+            })
+            .await?;
+            phase(&mut second, &flow, "mismatch on second", |p| {
+                matches!(p, Phase::Cancelled { .. })
+            })
+            .await?;
+            continue;
+        }
+        verification::answer(&first.core, flow.clone(), Action::Confirm).await?;
+        phase(&mut first, &flow, "one-sided confirmation", |p| {
+            matches!(p, Phase::Confirmed)
+        })
+        .await?;
+        verification::answer(&second.core, flow.clone(), Action::Confirm).await?;
+        phase(&mut first, &flow, "first complete", |p| {
+            matches!(p, Phase::Done)
+        })
+        .await?;
+        phase(&mut second, &flow, "second complete", |p| {
+            matches!(p, Phase::Done)
+        })
+        .await?;
+    }
+    second.shutdown().await;
+    let (mut third, target) = new_device(&fixture, "qr").await?;
+    let flow = begin_verification(&mut first, &mut third, &target).await?;
+    let Phase::Choose { qr: Some(qr), .. } = phase(&mut first, &flow, "show QR", |p| {
+        matches!(p, Phase::Choose { qr: Some(_), .. })
+    })
+    .await?
+    else {
+        unreachable!()
+    };
+    phase(&mut third, &flow, "scan QR", |p| {
+        matches!(p, Phase::Choose { can_scan: true, .. })
+    })
+    .await?;
+    ensure!(verification::valid_code(&qr));
+    let image = fixture.directory.join("temporary-code.png");
+    let length = (qr.width + 8) * 5;
+    let bitmap = image::GrayImage::from_fn(length, length, |x, y| {
+        let x = (x / 5).wrapping_sub(4);
+        let y = (y / 5).wrapping_sub(4);
+        let black = x < qr.width
+            && y < qr.width
+            && qr.modules.as_bytes()[(y * qr.width + x) as usize] == b'1';
+        image::Luma([if black { 0 } else { 255 }])
+    });
+    bitmap.save(&image)?;
+    verification::answer(&third.core, flow.clone(), Action::Scan(image.clone())).await?;
+    fs::remove_file(image)?;
+    phase(&mut first, &flow, "QR scanned", |p| {
+        matches!(p, Phase::Scanned)
+    })
+    .await?;
+    verification::answer(&first.core, flow.clone(), Action::Confirm).await?;
+    phase(&mut first, &flow, "QR first complete", |p| {
+        matches!(p, Phase::Done)
+    })
+    .await?;
+    phase(&mut third, &flow, "QR third complete", |p| {
+        matches!(p, Phase::Done)
+    })
+    .await?;
+    third.shutdown().await;
+    first.shutdown().await;
+    fs::write(fixture.directory.join("verified-devices"), b"ok")?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires test_room_settings in tests/loopback.py"]
+async fn room_settings() -> Result<()> {
+    use sable_plus_native::room_settings::{Action as Change, History, Join, execute, inspect};
+    let fixture = Fixture::open()?;
+    let (mut bob, session) = fixture.login("bob").await?;
+    timeout(WAIT, fixture.subscribe(&mut bob)).await??;
+    let (mut alice, _) = fixture.login("alice").await?;
+    timeout(WAIT, fixture.subscribe(&mut alice)).await??;
+    ensure!(
+        execute(&bob.core, &fixture.room, Change::Name("forbidden".into()))
+            .await
+            .is_err()
+    );
+    let room = &fixture.bridge;
+    let initial = inspect(&alice.core, room).await?;
+    ensure!(initial.encrypted == Some(false) && initial.can_encrypt);
+    execute(&alice.core, room, Change::Name("本机测试房间".into())).await?;
+    execute(&alice.core, room, Change::Topic("同步主题".into())).await?;
+    execute(&alice.core, room, Change::JoinRule(Join::Public)).await?;
+    execute(&alice.core, room, Change::Visibility(History::Joined)).await?;
+    timeout(WAIT, async {
+        loop {
+            let view = inspect(&bob.core, room).await?;
+            if view.name == "本机测试房间"
+                && view.topic == "同步主题"
+                && view.rule == Join::Public
+                && view.history == Some(History::Joined)
+            {
+                ensure!(view.encrypted == Some(false));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("public room settings on observer")??;
+    execute(&alice.core, room, Change::JoinRule(Join::Invite)).await?;
+    execute(&alice.core, room, Change::Direct(true)).await?;
+    execute(&alice.core, room, Change::Direct(false)).await?;
+    execute(&alice.core, room, Change::Encrypt).await?;
+    timeout(WAIT, async {
+        loop {
+            let view = inspect(&bob.core, room).await?;
+            if view.encrypted == Some(true) && view.rule == Join::Invite {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("encryption state on observer")??;
+    ensure!(execute(&alice.core, room, Change::Encrypt).await.is_err());
+    let mut target = bob.subscribe(room).await?;
+    alice.send(room, TEXT.into()).await?;
+    alice
+        .send_image(room, fixture.directory.join("sample.png"))
+        .await?;
+    let result = fixture.receive(&mut bob, &mut target, &session).await?;
+    alice.shutdown().await;
+    bob.shutdown().await;
+    fs::write(
+        fixture.directory.join("secured.json"),
+        serde_json::to_vec(&result)?,
+    )?;
     Ok(())
 }

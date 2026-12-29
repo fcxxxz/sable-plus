@@ -16,6 +16,7 @@ pub(super) struct Workspace {
     pub history: History,
     pub drawer: drawer::Drawer,
     pub members: members::Members,
+    pub verifications: Vec<Entity<verification::Flow>>,
     pub focus: FocusHandle,
     loaded: bool,
     visible: Vec<usize>,
@@ -74,6 +75,7 @@ impl Workspace {
             history: History::new(window, cx),
             drawer: drawer::Drawer::default(),
             members: members::Members::new(window, cx),
+            verifications: Vec::new(),
             focus: cx.focus_handle(),
             loaded: false,
             visible: vec![],
@@ -601,6 +603,7 @@ impl Workspace {
         col()
             .size_full()
             .bg(t.background)
+            .children(self.verification_banner(cx))
             .when(self.locked, |s| {
                 s.child(
                     row()

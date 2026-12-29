@@ -259,7 +259,10 @@ impl Conversation {
                     .child(label(text, 12., t.muted_foreground).flex_none())
                     .when(!compact, |s| s.child(label("·", 13., t.muted_foreground)))
             })
-            .when(!compact || room.encrypted.is_none(), |s| {
+            .when(room.encrypted.is_none(), |s| {
+                s.child(label("加密状态未知", 12., t.muted_foreground).flex_none())
+            })
+            .when(!compact, |s| {
                 s.child(
                     label(id.clone(), 12., t.muted_foreground)
                         .flex_1()
@@ -295,10 +298,20 @@ impl Conversation {
                 history::open_button("search-here", cx).disabled(chat.stopped || chat.signing_out),
             )
             .child(
-                tool("copy-room", "copy", format!("复制房间 ID\n{id}")).on_click(
-                    move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(id.clone())),
-                ),
+                tool("room-settings", "settings", "房间设置")
+                    .debug_selector(|| "room-settings".into())
+                    .disabled(chat.stopped || chat.signing_out || self.unavailable)
+                    .on_click(cx.listener(|this, _, w, cx| this.room_settings(w, cx))),
             )
+            .when(!compact, |s| {
+                s.child(
+                    tool("copy-room", "copy", format!("复制房间 ID\n{id}")).on_click(
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(id.clone()))
+                        },
+                    ),
+                )
+            })
     }
 
     fn history(&self, cx: &mut Context<Desktop>) -> Div {

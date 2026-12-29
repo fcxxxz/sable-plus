@@ -961,6 +961,24 @@ async fn known_rooms_are_the_joined_ones() {
 }
 
 #[test]
+fn only_skip_synthetic_https_for_the_same_local_http_port() {
+    use url::Url;
+    let check = |name, endpoint| {
+        super::same_local_http_listener(
+            &Url::parse(name).unwrap(),
+            &Url::parse(endpoint).unwrap(),
+        )
+    };
+    assert!(check("https://127.0.0.1:9000", "http://127.0.0.1:9000"));
+    assert!(check("https://[::1]:9000", "http://[::1]:9000"));
+    assert!(!check("https://localhost:9000", "http://localhost:9001"));
+    assert!(!check("https://localhost", "http://localhost"));
+    assert!(!check("https://example.org:9000", "http://example.org:9000"));
+    assert!(!check("https://example.org:9000", "http://127.0.0.1:9000"));
+    assert!(!check("https://localhost:9000", "https://localhost:9000"));
+}
+
+#[test]
 fn well_known_managers_skip_malformed_entries() {
     let managers = managers_from_well_known(&json!({ "m.integrations": { "managers": [
             { "api_url": "https://a/api", "ui_url": "https://a/ui" },

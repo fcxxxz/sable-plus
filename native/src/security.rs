@@ -20,6 +20,12 @@ pub struct Overview {
 
 pub enum Request {
     Overview,
+    StartVerification(String),
+    Verify {
+        flow: String,
+        revision: u64,
+        action: crate::verification::Action,
+    },
     CheckLogout,
     Rename {
         device: String,
@@ -44,6 +50,8 @@ pub enum Request {
 }
 
 pub enum Response {
+    VerificationStarted(String),
+    VerificationSent,
     Overview(Box<Overview>),
     LogoutRisk(Option<&'static str>),
     Renamed,
@@ -104,6 +112,13 @@ fn security_error(error: sable_core::protocol::RpcError) -> anyhow::Error {
 
 pub async fn execute(core: &Arc<Core>, action: Request) -> Result<Response> {
     match action {
+        Request::StartVerification(device) => crate::verification::start(core, device)
+            .await
+            .map(Response::VerificationStarted),
+        Request::Verify { flow, action, .. } => {
+            crate::verification::answer(core, flow, action).await?;
+            Ok(Response::VerificationSent)
+        }
         Request::CheckLogout => {
             let status = core.run(SignOutSafetyParams {}).await.map_err(failure)?;
             Ok(Response::LogoutRisk(risk(status)))

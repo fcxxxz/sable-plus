@@ -32,6 +32,11 @@ pub enum Command {
         user: String,
         password: String,
     },
+    RoomSettings {
+        room: String,
+        action: crate::room_settings::Action,
+        reply: crate::room_settings::Reply,
+    },
     Security {
         account: String,
         request: crate::security::Request,
@@ -121,6 +126,11 @@ pub enum Update {
     },
     Accounts(Vec<SessionInfo>),
     BackupProgress(sable_core::protocol::KeyBackupDownloadView),
+    Verification {
+        flow: String,
+        revision: u64,
+        state: sable_core::protocol::VerificationView,
+    },
     Members {
         room: String,
         members: Vec<Member>,
@@ -364,7 +374,10 @@ impl Timeline {
 #[derive(Default)]
 struct State {
     next_commands: Option<Receiver<Command>>,
-    security: tokio::task::JoinSet<()>,
+    session_tasks: tokio::task::JoinSet<()>,
+    pending_encryption: std::collections::HashSet<String>,
+    verification: std::collections::HashMap<String, (u64, sable_core::protocol::VerificationView)>,
+    verification_revision: u64,
     lookup: crate::members::Lookup,
     search: crate::search::Search,
     coverage: Option<sable_core::protocol::SearchCoverageView>,
@@ -388,6 +401,10 @@ impl State {
 
     fn writable(&self, room: &str) -> Result<&Timeline> {
         ensure!(!self.locked, "账号已锁定");
+        ensure!(
+            !self.pending_encryption.contains(room),
+            "等待同步房间加密状态，请稍后再发送"
+        );
         self.active_room(room)
     }
 
@@ -452,7 +469,7 @@ impl State {
         // These background tasks hold an Arc<Core> which will point at the
         // next account after authentication. Drain them *before* switching.
         tokio::join!(
-            self.security.shutdown(),
+            self.session_tasks.shutdown(),
             self.images.shutdown(),
             self.receipts.shutdown(),
             self.lookup.stop(),
@@ -603,6 +620,52 @@ impl State {
                 self.transition(client, client.login(&server, &user, password).await, ui)
                     .await?;
             }
+            Command::RoomSettings {
+                room,
+                action,
+                reply,
+            } => {
+                use crate::room_settings::{Action, execute};
+                if self.active_room(&room).is_err()
+                    || (self.locked && !matches!(action, Action::Load))
+                {
+                    let _ = reply.send(Err("房间已切换或账号被锁定".into()));
+                    return Ok(());
+                }
+                if matches!(action, Action::Load) {
+                    let core = client.core.clone();
+                    while self.session_tasks.try_join_next().is_some() {}
+                    self.session_tasks.spawn(async move {
+                        let _ = reply.send(
+                            execute(&core, &room, action)
+                                .await
+                                .map_err(|e| e.to_string()),
+                        );
+                    });
+                } else {
+                    let encrypt = matches!(action, Action::Encrypt);
+                    if encrypt && self.forwarding.busy() {
+                        let _ = reply.send(Err("有转发正在进行，请稍后再开启加密".into()));
+                        return Ok(());
+                    }
+                    let result = execute(&client.core, &room, action).await;
+                    if encrypt && let Ok(settings) = &result {
+                        if settings.encrypted != Some(true) {
+                            self.pending_encryption.insert(room.clone());
+                        }
+                        if let Some(list) = &mut self.rooms
+                            && let Some(row) = list
+                                .rooms
+                                .iter_mut()
+                                .find(|row| row.room_id.as_str() == room)
+                        {
+                            row.encrypted = settings.encrypted;
+                            ui.send(Update::Rooms(view::rooms(&list.rooms))).await?;
+                        }
+                    }
+                    let _ = reply.send(result.map_err(|error| error.to_string()));
+                }
+            }
             Command::Security {
                 account,
                 request,
@@ -612,9 +675,22 @@ impl State {
                     let _ = reply.send(Err("账号已切换，请重试".into()));
                     return Ok(());
                 }
-                while self.security.try_join_next().is_some() {}
+                if let crate::security::Request::Verify {
+                    flow,
+                    revision,
+                    action,
+                } = &request
+                    && !self
+                        .verification
+                        .get(flow)
+                        .is_some_and(|(seq, state)| seq == revision && action.allowed(state))
+                {
+                    let _ = reply.send(Err("验证状态已变化，请重新核对".into()));
+                    return Ok(());
+                }
+                while self.session_tasks.try_join_next().is_some() {}
                 let core = client.core.clone();
-                self.security.spawn(async move {
+                self.session_tasks.spawn(async move {
                     let result = Box::pin(crate::security::execute(&core, request))
                         .await
                         .map_err(|e| e.to_string());
@@ -821,6 +897,13 @@ impl State {
             }
             Command::Forward(request) => {
                 let active = self.writable(&request.room)?;
+                ensure!(
+                    request
+                        .targets
+                        .iter()
+                        .all(|id| !self.pending_encryption.contains(id)),
+                    "目标房间加密状态尚未同步"
+                );
                 let rooms = view::rooms(&self.rooms.as_ref().context("会话列表尚未同步")?.rooms);
                 ensure!(!self.forwarding.busy(), "正在转发，请稍候");
                 let batch =
@@ -877,6 +960,35 @@ impl State {
                     ui.send(Update::Presence {
                         user: user_id.to_string(),
                         presence,
+                    })
+                    .await?;
+                }
+                CoreEvent::Verification {
+                    user_id,
+                    flow_id,
+                    state,
+                } if self.account_id.is_some()
+                    && client.core.user_id().as_ref() == Some(&user_id) =>
+                {
+                    use sable_core::protocol::VerificationView as V;
+                    if !self.verification.contains_key(&flow_id)
+                        && (!matches!(state, V::Requested { is_self: true, .. })
+                            || self.verification.len() >= 8)
+                    {
+                        continue;
+                    }
+                    self.verification_revision = self.verification_revision.wrapping_add(1);
+                    let revision = self.verification_revision;
+                    if matches!(state, V::Done | V::Cancelled { .. }) {
+                        self.verification.remove(&flow_id);
+                    } else {
+                        self.verification
+                            .insert(flow_id.clone(), (revision, state.clone()));
+                    }
+                    ui.send(Update::Verification {
+                        flow: flow_id,
+                        revision,
+                        state,
                     })
                     .await?;
                 }
@@ -980,7 +1092,14 @@ impl State {
         if members_changed && let Some(active) = &self.active {
             ui.send(Update::MembersChanged(active.room.clone())).await?;
         }
-        if rooms_dirty && let Some(list) = &self.rooms {
+        if rooms_dirty && let Some(list) = &mut self.rooms {
+            for row in &mut list.rooms {
+                if row.encrypted == Some(true) {
+                    self.pending_encryption.remove(row.room_id.as_str());
+                } else if self.pending_encryption.contains(row.room_id.as_str()) {
+                    row.encrypted = None;
+                }
+            }
             ui.send(Update::Rooms(view::rooms(&list.rooms))).await?;
         }
         if timeline_dirty && let Some(active) = &mut self.active {
@@ -1023,6 +1142,7 @@ async fn drive(client: &mut Client, mut commands: Receiver<Command>, ui: Sender<
                     Command::Logout => "logout",
                     Command::SwitchAccount(_) => "switch",
                     Command::Security{..} => "security",
+                    Command::RoomSettings{..}=>"room-settings",
                     Command::Accounts | Command::RemoveAccount(_) => "accounts",
                     Command::Select(_) | Command::Focus { .. } => "select",
                     Command::Search(_) => "search",
@@ -1106,7 +1226,7 @@ mod tests {
     async fn background_tasks_cannot_resume_on_a_different_account() {
         let mut state = State::default();
         let (send, recv) = oneshot::channel::<()>();
-        state.security.spawn(async move {
+        state.session_tasks.spawn(async move {
             let _ = recv.await;
         });
         let (read, wait) = oneshot::channel::<()>();

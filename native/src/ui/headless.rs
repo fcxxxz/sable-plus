@@ -693,7 +693,22 @@ fn device_revocation_excludes_self_and_retries_only_unfinished_devices(cx: &mut 
     assert!(reply.send(Ok(overview())).is_ok());
     window.run_until_parked();
     assert!(window.debug_bounds("pick-device-0").is_none());
+    click(&mut window, "rename-device-0");
+    window.simulate_input("new");
+    click(&mut window, "security-apply");
+    let (rename, reply) = security_request(&commands);
+    assert!(
+        matches!(rename,Request::Rename{device,name} if device=="here" && name.contains("new"))
+    );
+    assert!(reply.send(Ok(Response::Renamed)).is_ok());
+    window.run_until_parked();
+    let (_, reply) = security_request(&commands);
+    assert!(reply.send(Ok(overview())).is_ok());
+    window.run_until_parked();
     click(&mut window, "pick-device-1");
+    click(&mut window, "remove-devices");
+    click(&mut window, "cancel-security");
+    assert!(commands.is_empty());
     let viewport = window.debug_bounds("security-panel").unwrap();
     let device = window.debug_bounds("pick-device-2").unwrap();
     assert!(
@@ -832,4 +847,320 @@ fn rejected_recovery_input_is_discarded_and_download_progress_is_scoped(cx: &mut
     assert!(reply.send(Ok(Response::Download(progress))).is_ok());
     window.run_until_parked();
     assert!(window.debug_bounds("backup-partial").is_some());
+}
+
+#[gpui::test]
+fn import_dialog_clears_rejected_passphrases_and_requires_explicit_submit(cx: &mut TestAppContext) {
+    use sable_plus_native::security::{Request, Response};
+    let (_desktop, mut window, _updates, commands) = workspace(cx);
+    click(&mut window, "desktop-settings");
+    click(&mut window, "security");
+    let (_, reply) = security_request(&commands);
+    assert!(reply.send(Ok(overview())).is_ok());
+    window.run_until_parked();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.txt");
+    click(&mut window, "import-keys");
+    cx.simulate_new_path_selection(|_| Some(file.clone()));
+    window.run_until_parked();
+    for phrase in ["wrong", "right"] {
+        window.simulate_input(phrase);
+        assert!(commands.is_empty());
+        click(&mut window, "file-apply");
+        let (request, reply) = security_request(&commands);
+        assert!(
+            matches!(request,Request::Import{file:chosen,passphrase} if chosen==file&&passphrase==phrase)
+        );
+        let result = if phrase == "wrong" {
+            Err("denied".into())
+        } else {
+            Ok(Response::Imported {
+                imported: 2,
+                total: 3,
+            })
+        };
+        assert!(reply.send(result).is_ok());
+        window.run_until_parked();
+    }
+    assert!(matches!(security_request(&commands).0, Request::Overview));
+}
+
+#[gpui::test]
+fn comparison_requires_explicit_matching_and_cannot_complete_after_timeout(
+    cx: &mut TestAppContext,
+) {
+    use sable_core::protocol::{EmojiView, VerificationView as V};
+    use sable_plus_native::{
+        security::{Request, Response},
+        verification::Action,
+    };
+    let (desktop, mut window, updates, commands) = workspace(cx);
+    let emit = |id: &str, revision, state| {
+        updates
+            .try_send(Update::Verification {
+                flow: id.into(),
+                revision,
+                state,
+            })
+            .unwrap()
+    };
+    let request = || V::Requested {
+        is_self: true,
+        initiated_by_us: false,
+    };
+    emit("first", 1, request());
+    window.run_until_parked();
+    click(&mut window, "verify-banner");
+    click(&mut window, "verification-accept");
+    let (accept, tx) = security_request(&commands);
+    assert!(
+        matches!(accept,Request::Verify{flow,revision:1,action:Action::Accept} if flow=="first")
+    );
+    assert!(tx.send(Ok(Response::VerificationSent)).is_ok());
+    emit(
+        "first",
+        2,
+        V::Compare {
+            emojis: vec![EmojiView {
+                symbol: "🐕".into(),
+                description: "Dog".into(),
+            }],
+            decimals: (1234, 2345, 3456),
+        },
+    );
+    window.run_until_parked();
+    assert!(commands.is_empty());
+    click(&mut window, "verification-match");
+    let (confirm, tx) = security_request(&commands);
+    assert!(
+        matches!(confirm,Request::Verify{flow,revision:2,action:Action::Confirm} if flow=="first")
+    );
+    assert!(tx.send(Ok(Response::VerificationSent)).is_ok());
+    emit("first", 3, V::Confirmed);
+    window.run_until_parked();
+    assert!(window.debug_bounds("verification-close").is_none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(601));
+    window.run_until_parked();
+    emit("first", 4, V::Done);
+    window.run_until_parked();
+    window.update(|_, cx| {
+        let Screen::Chat(chat) = &desktop.read(cx).screen else {
+            panic!("expected chat")
+        };
+        assert!(chat.verifications[0].read(cx).cancelled());
+    });
+    click(&mut window, "verification-close");
+    emit("second", 5, request());
+    window.run_until_parked();
+    click(&mut window, "verify-banner");
+    click(&mut window, "verification-cancel");
+    assert!(
+        matches!(security_request(&commands).0,Request::Verify{flow,revision:5,action:Action::Cancel} if flow=="second")
+    );
+}
+
+#[gpui::test]
+fn qr_choice_accepts_only_a_selected_file_and_waits_for_the_other_device(cx: &mut TestAppContext) {
+    use sable_core::protocol::{QrCodeView, VerificationView as V};
+    use sable_plus_native::{
+        security::{Request, Response},
+        verification::Action,
+    };
+    let (_desktop, mut window, updates, commands) = workspace(cx);
+    let emit = |revision, state| {
+        updates
+            .try_send(Update::Verification {
+                flow: "qr".into(),
+                revision,
+                state,
+            })
+            .unwrap()
+    };
+    emit(
+        1,
+        V::Requested {
+            is_self: true,
+            initiated_by_us: true,
+        },
+    );
+    emit(
+        2,
+        V::Choose {
+            qr: Some(QrCodeView {
+                width: 21,
+                modules: "1".repeat(441),
+            }),
+            can_compare: true,
+            can_scan: true,
+        },
+    );
+    window.run_until_parked();
+    click(&mut window, "verify-banner");
+    click(&mut window, "verification-scan");
+    cx.simulate_new_path_selection(|_| None);
+    window.run_until_parked();
+    assert!(commands.is_empty());
+    click(&mut window, "verification-scan");
+    cx.simulate_new_path_selection(|_| Some("sample.png".into()));
+    window.run_until_parked();
+    let (scan, reply) = security_request(&commands);
+    assert!(
+        matches!(scan,Request::Verify{action:Action::Scan(path),revision:2,..} if path==std::path::Path::new("sample.png"))
+    );
+    assert!(reply.send(Ok(Response::VerificationSent)).is_ok());
+    emit(3, V::Reciprocated);
+    window.run_until_parked();
+    assert!(window.debug_bounds("verification-close").is_none());
+    emit(4, V::Done);
+    window.run_until_parked();
+    click(&mut window, "verification-close");
+    assert!(!window.update(|w, cx| w.has_active_dialog(cx)));
+}
+
+#[gpui::test]
+fn outgoing_device_verification_opens_bound_prompt_and_reports_mismatch(cx: &mut TestAppContext) {
+    use sable_core::protocol::VerificationView as V;
+    use sable_plus_native::{
+        security::{Request, Response},
+        verification::Action,
+    };
+    let (_desktop, mut window, updates, commands) = workspace(cx);
+    click(&mut window, "desktop-settings");
+    click(&mut window, "security");
+    let (_, reply) = security_request(&commands);
+    assert!(reply.send(Ok(overview())).is_ok());
+    window.run_until_parked();
+    click(&mut window, "verify-device-1");
+    let (start, reply) = security_request(&commands);
+    assert!(matches!(start,Request::StartVerification(id) if id=="there"));
+    let emit = |revision, state| {
+        updates
+            .try_send(Update::Verification {
+                flow: "sas".into(),
+                revision,
+                state,
+            })
+            .unwrap()
+    };
+    emit(
+        1,
+        V::Requested {
+            is_self: true,
+            initiated_by_us: true,
+        },
+    );
+    window.run_until_parked();
+    assert!(
+        reply
+            .send(Ok(Response::VerificationStarted("sas".into())))
+            .is_ok()
+    );
+    window.run_until_parked();
+    assert!(window.update(|w, cx| w.has_active_dialog(cx)));
+    emit(
+        2,
+        V::Choose {
+            qr: None,
+            can_compare: true,
+            can_scan: false,
+        },
+    );
+    window.run_until_parked();
+    click(&mut window, "verification-sas");
+    let (start, reply) = security_request(&commands);
+    assert!(matches!(
+        start,
+        Request::Verify {
+            revision: 2,
+            action: Action::StartComparison,
+            ..
+        }
+    ));
+    assert!(reply.send(Ok(Response::VerificationSent)).is_ok());
+    emit(
+        3,
+        V::Compare {
+            emojis: vec![],
+            decimals: (1111, 2222, 3333),
+        },
+    );
+    window.run_until_parked();
+    click(&mut window, "verification-mismatch");
+    let (mismatch, reply) = security_request(&commands);
+    assert!(
+        matches!(mismatch,Request::Verify{flow,revision:3,action:Action::Mismatch} if flow=="sas")
+    );
+    assert!(reply.send(Ok(Response::VerificationSent)).is_ok());
+    emit(
+        4,
+        V::Cancelled {
+            reason: "mismatch".into(),
+        },
+    );
+    window.run_until_parked();
+    click(&mut window, "verification-close");
+    assert!(commands.is_empty());
+}
+
+#[gpui::test]
+fn room_encryption_cannot_be_enabled_by_cancel_or_unknown_status(cx: &mut TestAppContext) {
+    use sable_plus_native::room_settings::{Action, Details, History, Join};
+    let (desktop, mut window, _updates, commands) = workspace(cx);
+    window.update(|w, cx| desktop.update(cx, |this, cx| this.select(ROOM, w, cx)));
+    window.run_until_parked();
+    let next = || loop {
+        if let Command::RoomSettings {
+            room,
+            action,
+            reply,
+        } = commands.try_recv().expect("expected room settings")
+        {
+            assert_eq!(room, ROOM);
+            return (action, reply);
+        }
+    };
+    let mut detail = Details {
+        name: "本机测试房间".into(),
+        topic: String::new(),
+        direct: false,
+        encrypted: None,
+        rule: Join::Invite,
+        history: Some(History::Shared),
+        allow_knock: true,
+        can_rename: false,
+        can_edit_topic: false,
+        can_encrypt: true,
+        can_change_join: false,
+        can_change_history: false,
+        encryption_disabled: false,
+    };
+    click(&mut window, "room-settings");
+    let (op, reply) = next();
+    assert!(matches!(op, Action::Load));
+    reply.send(Ok(detail.clone())).unwrap();
+    window.run_until_parked();
+    assert!(window.debug_bounds("encryption-None").is_some());
+    assert!(
+        window.debug_bounds("room-encrypt").is_none() && window.debug_bounds("edit-name").is_none()
+    );
+    window.simulate_keystrokes("escape");
+    detail.encrypted = Some(false);
+    detail.can_rename = true;
+    click(&mut window, "room-settings");
+    next().1.send(Ok(detail.clone())).unwrap();
+    window.run_until_parked();
+    click(&mut window, "room-encrypt");
+    click(&mut window, "cancel-room-change");
+    assert!(commands.is_empty());
+    click(&mut window, "room-encrypt");
+    click(&mut window, "apply-room-change");
+    let (op, reply) = next();
+    assert!(matches!(op, Action::Encrypt));
+    detail.encrypted = Some(true);
+    assert!(!Action::Encrypt.allowed(&detail));
+    reply.send(Ok(detail)).unwrap();
+    window.run_until_parked();
+    assert!(window.debug_bounds("encryption-Some(true)").is_some());
+    assert!(commands.is_empty());
 }

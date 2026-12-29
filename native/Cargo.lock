@@ -6860,6 +6860,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "quircs"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d71dee9e56835add6f9c26227e6c690b19eda9414f5affc666c3ec833ba140dc"
+dependencies = [
+ "num-derive",
+ "num-traits",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7946,15 +7957,18 @@ version = "0.1.0-dev"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
+ "base64 0.23.1",
  "chrono",
  "directories",
  "global-hotkey",
  "gpui",
  "gpui-component",
  "html5ever 0.27.0",
+ "image",
  "markup5ever_rcdom",
  "objc2-app-kit",
  "open",
+ "quircs",
  "raw-window-handle",
  "sable-core",
  "sable-model",

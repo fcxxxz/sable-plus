@@ -8,7 +8,7 @@ use sable_plus_native::security::{Overview, Request, Response};
 use std::collections::BTreeSet;
 use tokio::sync::oneshot;
 
-async fn request(
+pub(super) async fn request(
     tx: Sender<Command>,
     account: String,
     request: Request,
@@ -130,8 +130,10 @@ impl Desktop {
         if w.has_active_dialog(cx) {
             return;
         }
+        let desktop = cx.weak_entity();
         let panel = cx.new(|cx| {
             let mut panel = Panel {
+                desktop,
                 account: session.account_id.clone(),
                 room: match &self.screen {
                     Screen::Chat(chat) => chat
@@ -185,6 +187,7 @@ enum Mode {
     },
 }
 pub(super) struct Panel {
+    desktop: WeakEntity<Desktop>,
     account: String,
     room: Option<(String, String)>,
     tx: Sender<Command>,
@@ -254,6 +257,14 @@ impl Panel {
             }
         };
         match reply {
+            Response::VerificationStarted(flow) => {
+                w.close_dialog(cx);
+                let _ = self
+                    .desktop
+                    .update(cx, |desktop, cx| desktop.open_verification(&flow, w, cx));
+                return;
+            }
+            Response::VerificationSent => return,
             Response::Overview(overview) => {
                 self.selected.retain(|id| {
                     overview
@@ -331,6 +342,7 @@ impl Panel {
     }
     fn cancel_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("cancel-security")
+            .debug_selector(|| "cancel-security".into())
             .ghost()
             .disabled(self.busy)
             .label("取消")
@@ -473,6 +485,7 @@ impl Panel {
         let devices = status.devices.iter().enumerate().map(|(index, d)| {
             let id = d.device_id.to_string();
             let picked = id.clone();
+            let verify = id.clone();
             let name = d.display_name.clone().unwrap_or_else(|| id.clone());
             let mut hint = if d.is_own {
                 "当前设备".to_owned()
@@ -529,6 +542,17 @@ impl Panel {
                         .child(label(detail, 12., t.muted_foreground).truncate())
                         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
                 )
+                .when(!d.is_own && d.has_keys && !d.is_verified, |s| {
+                    s.child(
+                        tool(("verify-device", index), "unlock", "验证这台设备")
+                            .debug_selector(|| format!("verify-device-{index}"))
+                            .small()
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.send(Request::StartVerification(verify.clone()), w, cx)
+                            })),
+                    )
+                })
                 .child(
                     tool(("rename-device", index), "edit", "修改设备名称")
                         .debug_selector(|| format!("rename-device-{index}"))
@@ -793,7 +817,7 @@ impl Render for Panel {
             .id("security-panel")
             .debug_selector(|| "security-panel".into())
             .w_full()
-            .max_h(w.viewport_size().height * 0.60)
+            .max_h(w.viewport_size().height * 0.66)
             .overflow_y_scroll()
             .gap_3()
             .on_action(|_: &gpui_component::input::Enter, _, cx| cx.stop_propagation())

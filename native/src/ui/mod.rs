@@ -2,6 +2,7 @@ mod accounts;
 mod actions;
 mod draft;
 mod drawer;
+mod files;
 mod forward;
 #[cfg(all(test, feature = "ui-tests"))]
 mod headless;
@@ -14,10 +15,12 @@ mod members;
 mod menu;
 mod reactions;
 mod rich;
+mod room_settings;
 mod security;
 mod settings;
 mod style;
 mod timeline;
+mod verification;
 mod workspace;
 
 use async_channel::{Receiver, Sender};
@@ -150,6 +153,7 @@ impl Desktop {
                         Command::Logout => "logout",
                         Command::SwitchAccount(_) => "switch",
                         Command::Security { .. } => "security",
+                        Command::RoomSettings { .. } => "room-settings",
                         Command::RemoveAccount(_) | Command::Accounts => "accounts",
                         Command::Select(_) | Command::Focus { .. } => "select",
                         Command::Members(_) => "members",
@@ -203,6 +207,11 @@ impl Desktop {
                 }
                 self.directory.set_accounts(accounts);
             }
+            Update::Verification {
+                flow,
+                revision,
+                state,
+            } => self.verification_event(flow, revision, state, cx),
             Update::BackupProgress(progress) => {
                 if let Some(panel) = &self.security_panel {
                     let _ = panel.update(cx, |panel, cx| panel.progress(progress, cx));
