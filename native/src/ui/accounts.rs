@@ -42,6 +42,7 @@ impl Desktop {
             w.close_all_dialogs(cx);
         }
         self.reading = None;
+        self.typing = None;
         self.security_panel = None;
         self.issue = None;
         self.directory.adding = None;
@@ -59,12 +60,22 @@ impl Desktop {
             Screen::Login(form) => form.server.read(cx).value().to_string(),
             _ => String::new(),
         };
+        let count = self.prefs.sharing.len();
+        self.prefs
+            .sharing
+            .retain(|id, _| accounts.iter().any(|a| a.account_id == *id));
+        if count != self.prefs.sharing.len() {
+            self.save_preferences(w, cx);
+        }
         self.directory.set_accounts(accounts);
         self.screen = if let Some(active) = &current {
             let mut chat =
                 Workspace::new(active.user_id.to_string(), active.homeserver.clone(), w, cx);
             chat.drawer.share = self.prefs.panel_share;
             chat.members.show_mxid = self.prefs.show_mxid;
+            if self.prefs.show_room_events {
+                let _ = self.tx.try_send(Command::RoomEvents(true));
+            }
             chat.drafts = self
                 .directory
                 .drafts

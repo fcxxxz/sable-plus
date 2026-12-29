@@ -1,5 +1,6 @@
 mod accounts;
 mod actions;
+mod activity;
 mod draft;
 mod drawer;
 mod files;
@@ -67,6 +68,7 @@ pub struct Desktop {
     screen: Screen,
     next_search: u64,
     reading: Option<(String, String, Task<()>)>,
+    typing: Option<activity::Notice>,
     issue: Option<(&'static str, String)>,
 }
 
@@ -84,6 +86,9 @@ impl Desktop {
         })
         .detach();
         cx.observe_window_activation(window, |this, window, _| {
+            if !window.is_window_active() {
+                this.stop_typing();
+            }
             let _ = this
                 .tx
                 .try_send(Command::Foreground(window.is_window_active()));
@@ -122,6 +127,7 @@ impl Desktop {
             screen: Screen::Restoring,
             next_search: 0,
             reading: None,
+            typing: None,
             issue: None,
         }
     }
@@ -159,6 +165,8 @@ impl Desktop {
                         Command::Members(_) => "members",
                         Command::Presence { .. } => "presence",
                         Command::Read { .. } => "read",
+                        Command::Typing { .. } => "typing",
+                        Command::RoomEvents(_) => "room-events",
                         Command::Older => "older",
                         Command::AttachImage { .. } => "upload",
                         Command::Send { .. } | Command::Reply { .. } => "send",
@@ -193,6 +201,7 @@ impl Desktop {
     fn receive(&mut self, event: Update, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Update::Preferences(prefs) => self.restore_preferences(prefs),
+            Update::Typing { room, users } => self.typing_received(&room, users, cx),
             Update::Session {
                 current,
                 accounts,
@@ -338,7 +347,12 @@ impl Desktop {
             Timer::after(std::time::Duration::from_millis(550)).await;
             let _ = view.update_in(cx, |this, window, _| {
                 if this.read_target(window) == Some((r.as_str(), e.as_str())) {
-                    let _ = this.tx.try_send(Command::Read { room: r, event: e });
+                    let public = this.sharing().public_receipts;
+                    let _ = this.tx.try_send(Command::Read {
+                        room: r,
+                        event: e,
+                        public,
+                    });
                 }
             });
         });
@@ -462,6 +476,8 @@ impl Render for Desktop {
 #[cfg(test)]
 fn sample_message() -> Line {
     Line {
+        notices: vec![],
+        receipts: vec![],
         revision: None,
         edit_html: None,
         transaction: None,

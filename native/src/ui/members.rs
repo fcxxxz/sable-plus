@@ -1,4 +1,5 @@
 use super::*;
+use gpui_component::Selectable;
 use sable_plus_native::bridge::{Member, Presence};
 use std::{
     collections::{HashMap, HashSet},
@@ -19,6 +20,8 @@ pub(super) struct Members {
     room: String,
     query: Entity<InputState>,
     rows: Vec<Member>,
+    grouped: bool,
+    indices: HashMap<String, usize>,
     filtered: Vec<usize>,
     scroll: UniformListScrollHandle,
     loading: Option<Load>,
@@ -79,6 +82,16 @@ fn status(value: Option<Presence>) -> (&'static str, Option<u32>) {
     }
 }
 
+fn presence_order(value: Option<Presence>) -> u8 {
+    match value {
+        Some(Presence::Online) => 0,
+        Some(Presence::Busy) => 1,
+        Some(Presence::Unavailable) => 2,
+        Some(Presence::Offline) => 3,
+        None => 4,
+    }
+}
+
 impl Members {
     pub fn new(window: &mut Window, cx: &mut Context<Desktop>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索昵称或 Matrix ID"));
@@ -104,6 +117,8 @@ impl Members {
             room: String::new(),
             query,
             rows: vec![],
+            grouped: false,
+            indices: Default::default(),
             filtered: vec![],
             scroll: UniformListScrollHandle::new(),
             loading: None,
@@ -115,8 +130,29 @@ impl Members {
     }
 
     pub fn update_presence(&mut self, user: String, presence: Presence) {
-        // Preserve the core's role/name ordering and never schedule a lookup from a reply.
-        self.presence.insert(user, presence);
+        // Reposition only this member. A reply never schedules another query.
+        let index = self.indices.get(&user).copied();
+        let old = self.presence.insert(user, presence);
+        if !self.grouped || old == Some(presence) {
+            return;
+        }
+        let Some(index) = index else { return };
+        let old_key = (presence_order(old), index);
+        let key = |i: usize| {
+            (
+                presence_order(self.presence.get(&self.rows[i].id).copied()),
+                i,
+            )
+        };
+        let Ok(at) = self
+            .filtered
+            .binary_search_by_key(&old_key, |&i| if i == index { old_key } else { key(i) })
+        else {
+            return;
+        };
+        self.filtered.remove(at);
+        let insert_at = self.filtered.partition_point(|&i| key(i) < key(index));
+        self.filtered.insert(insert_at, index);
     }
 
     fn filter(&mut self, cx: &App) {
@@ -128,6 +164,10 @@ impl Members {
             .filter(|(_, m)| matches(m, &query))
             .map(|(i, _)| i)
             .collect();
+        if self.grouped {
+            self.filtered
+                .sort_by_key(|&i| presence_order(self.presence.get(&self.rows[i].id).copied()));
+        }
     }
 
     fn schedule_presence(&mut self, window: &mut Window, cx: &mut Context<Desktop>) {
@@ -135,8 +175,9 @@ impl Members {
         // Read the actual viewport after layout. UniformList also renders a hidden
         // measurement row, so its row renderer must never issue presence requests.
         let room = self.room.clone();
+        let delay = cx.background_executor().timer(Duration::from_millis(130));
         self.timer = Some(cx.spawn_in(window, async move |view, cx| {
-            Timer::after(Duration::from_millis(130)).await;
+            delay.await;
             let _ = view.update_in(cx, |this, _, _| {
                 let Screen::Chat(chat) = &mut this.screen else {
                     return;
@@ -313,11 +354,37 @@ impl Members {
         let heading = row()
             .debug_selector(|| format!("members-{}-of-{}", self.filtered.len(), self.rows.len()))
             .gap_2()
-            .child(title("房间成员", 17., cx))
+            .child(title("房间成员", 17., cx).flex_none())
             .when(self.loading.is_none() && self.error.is_none(), |s| {
-                s.child(label(count, 13., t.muted_foreground))
+                s.child(label(count, 13., t.muted_foreground).min_w_0().truncate())
             })
             .child(div().flex_1())
+            .child(
+                tool(
+                    "group-presence",
+                    "group-presence",
+                    if self.grouped {
+                        "按角色排序"
+                    } else {
+                        "按在线状态分组"
+                    },
+                )
+                .debug_selector(|| "group-presence".into())
+                .small()
+                .selected(self.grouped)
+                .on_click(cx.listener(|this, _, w, cx| {
+                    let Screen::Chat(chat) = &mut this.screen else {
+                        return;
+                    };
+                    let members = &mut chat.members;
+                    members.grouped = !members.grouped;
+                    members.filter(cx);
+                    members.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+                    members.lookup = Lookup::default();
+                    members.schedule_presence(w, cx);
+                    cx.notify();
+                })),
+            )
             .child(
                 tool(
                     "member-id-visibility",
@@ -396,6 +463,7 @@ impl Desktop {
             members.room = room.clone();
             members.error = None;
             members.rows.clear();
+            members.indices.clear();
             members.filtered.clear();
             members.scroll = UniformListScrollHandle::new();
             members
@@ -468,6 +536,11 @@ impl Desktop {
         }
         match result {
             Ok(members) => {
+                panel.indices = members
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| (m.id.clone(), i))
+                    .collect();
                 panel.rows = members;
                 panel.filter(cx);
                 if query_presence {

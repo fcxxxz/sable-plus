@@ -751,16 +751,59 @@ async fn recover_history() -> Result<()> {
     .event_id
     .context("event ID")?;
     let mut second = alice.subscribe(&fixture.safe).await?;
-    alice.send(&fixture.safe, "另一房间".into()).await?;
+    alice.send(&fixture.safe, "另一房间，。".into()).await?;
     let second_event = wait_for(&mut alice, &mut second, "second encrypted room", |line| {
         line.is_own
             && line.event_id.is_some()
             && line.send_state.is_none()
-            && matches!(&line.content,Content::Message{body,..} if body=="另一房间")
+            && matches!(&line.content,Content::Message{body,..} if body=="另一房间，。")
     })
     .await?
     .event_id
     .context("second event ID")?;
+    use sable_plus_native::search::{Search, SearchOrder, SearchRequest};
+    let mut search = Search::default();
+    for scope in [Some(fixture.room.clone()), None] {
+        for order in [SearchOrder::Recent, SearchOrder::Oldest, SearchOrder::Rank] {
+            let request = SearchRequest {
+                token: 2,
+                room: scope.clone(),
+                query: "，。".into(),
+                sender: first.user_id.to_string(),
+                order,
+                page: 0,
+                server: false,
+            };
+            let hits = timeout(WAIT, async {
+                loop {
+                    let (page, more) = search.page(&alice.core, &request, &[]).await?;
+                    ensure!(!more);
+                    if page.len() >= if scope.is_none() { 2 } else { 1 } {
+                        return Ok::<_, anyhow::Error>(page);
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            })
+            .await
+            .context("cross-room punctuation search")??;
+            ensure!(hits.iter().all(|h| h.sender == request.sender));
+            if scope.is_some() {
+                ensure!(hits.len() == 1 && hits[0].event == event.as_str());
+            } else {
+                ensure!(
+                    hits.len() == 2
+                        && hits.iter().any(|h| h.event == event.as_str())
+                        && hits.iter().any(|h| h.event == second_event.as_str())
+                );
+                if order == SearchOrder::Recent {
+                    ensure!(hits[0].event == second_event.as_str());
+                }
+                if order == SearchOrder::Oldest {
+                    ensure!(hits[0].event == event.as_str());
+                }
+            }
+        }
+    }
     let one = fixture.directory.join("one.txt");
     let all = fixture.directory.join("all.txt");
     let phrase = "temporary, fixture only";
@@ -932,7 +975,7 @@ async fn recover_history() -> Result<()> {
         "second room decrypted after full import",
         |line| {
             line.event_id.as_ref() == Some(&second_event)
-                && matches!(&line.content,Content::Message{body,..} if body=="另一房间")
+                && matches!(&line.content,Content::Message{body,..} if body=="另一房间，。")
         },
     )
     .await?;
@@ -1206,11 +1249,65 @@ async fn room_settings() -> Result<()> {
     .context("encryption state on observer")??;
     ensure!(execute(&alice.core, room, Change::Encrypt).await.is_err());
     let mut target = bob.subscribe(room).await?;
+    let mut observer = alice.subscribe(room).await?;
+    for active in [true, false] {
+        sable_plus_native::client::typing(&bob.core, room, active).await?;
+        timeout(Duration::from_secs(12), async {
+            loop {
+                match alice.events.recv().await.context("typing stream ended")? {
+                    CoreEvent::Typing { room_id, user_ids }
+                        if room_id.as_str() == room
+                            && user_ids.contains(&session.user_id) == active =>
+                    {
+                        break;
+                    }
+                    CoreEvent::TimelineDiff {
+                        subscription,
+                        diffs,
+                    } if subscription == observer.subscription => {
+                        apply_diffs(&mut observer.items, diffs)?
+                    }
+                    _ => (),
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("receive typing notice")??;
+    }
     alice.send(room, TEXT.into()).await?;
     alice
         .send_image(room, fixture.directory.join("sample.png"))
         .await?;
     let result = fixture.receive(&mut bob, &mut target, &session).await?;
+    let latest = result["image"].as_str().context("image ID")?;
+    bob.core
+        .run(sable_core::api::account::SetReadReceiptsParams { public: true })
+        .await
+        .map_err(|e| anyhow!("read receipt preference: {:?}", e.code))?;
+    bob.core
+        .run(sable_core::api::timeline::MarkReadParams {
+            room_id: sable_core::ruma::RoomId::parse(room)?,
+            event_id: Some(sable_core::ruma::EventId::parse(latest)?),
+            thread_root: None,
+            subscription: Some(target.subscription),
+            fully_read: false,
+        })
+        .await
+        .map_err(|e| anyhow!("public receipt: {:?}", e.code))?;
+    wait_for(
+        &mut alice,
+        &mut observer,
+        "public receipt with timestamp",
+        |item| {
+            item.event_id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == latest)
+                && item.read_by.contains(&session.user_id)
+                && item.read_timestamps.contains_key(session.user_id.as_str())
+        },
+    )
+    .await?;
     alice.shutdown().await;
     bob.shutdown().await;
     fs::write(

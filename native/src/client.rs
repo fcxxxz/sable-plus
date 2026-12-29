@@ -251,6 +251,13 @@ impl Client {
     }
 }
 
+pub async fn typing(core: &Arc<Core>, room: &str, typing: bool) -> Result<()> {
+    let room_id = RoomId::parse(room).context("房间 ID 无效")?;
+    core.run(sable_core::api::messages::SetTypingParams { room_id, typing })
+        .await
+        .map_err(failure)
+}
+
 fn reauthentication(
     accounts: &[SessionInfo],
     server: &str,

@@ -1,4 +1,4 @@
-//! Device-local UI choices only. Never include account, room or message data.
+//! Local UI choices. Sharing switches are keyed only by the core’s opaque local account slot.
 use std::{fs, io::Write, path::Path};
 
 use anyhow::Result;
@@ -6,21 +6,32 @@ use serde::{Deserialize, Serialize};
 
 const FILE: &str = "native-window.json";
 
-#[derive(Debug, Copy, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sharing {
+    pub typing: bool,
+    pub public_receipts: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub show_mxid: bool,
+    pub show_room_events: bool,
     pub panel_share: f32,
     pub window_hotkey: bool,
+    pub sharing: std::collections::BTreeMap<String, Sharing>,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             show_mxid: true,
+            show_room_events: false,
             panel_share: 0.46,
             // An existing Electron installation can own the same accelerator.
             window_hotkey: false,
+            sharing: Default::default(),
         }
     }
 }
@@ -61,6 +72,7 @@ mod tests {
             show_mxid: false,
             panel_share: 0.57,
             window_hotkey: true,
+            ..Default::default()
         };
         prefs.write(a.path()).unwrap();
         assert_eq!(Preferences::load(a.path()), prefs);

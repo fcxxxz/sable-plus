@@ -14,6 +14,7 @@ pub(super) struct Conversation {
     pub(super) mode: ComposeMode,
     pub(super) selection: HashSet<String>,
     pub(super) history_request: Option<String>,
+    pub(super) typing: Option<(String, Task<()>)>,
     pub(super) rich: rich::State,
     scroll: ListState,
     loading: bool,
@@ -75,6 +76,7 @@ impl Conversation {
             mode: draft.mode,
             selection: HashSet::new(),
             history_request: None,
+            typing: None,
             rich: rich::State::default(),
             loading: true,
             reached_start: false,
@@ -101,14 +103,21 @@ impl Conversation {
                 s.set_cursor_position(end, window, cx);
             });
         }
-        cx.subscribe(&compose, |_, _, event: &InputEvent, cx| {
-            if matches!(
-                event,
-                InputEvent::Change | InputEvent::Focus | InputEvent::Blur
-            ) {
-                cx.notify();
-            }
-        })
+        cx.subscribe_in(
+            &compose,
+            window,
+            |this, input, event: &InputEvent, w, cx| {
+                if matches!(event, InputEvent::Blur | InputEvent::Change) {
+                    this.typing_changed(input, event, w, cx);
+                }
+                if matches!(
+                    event,
+                    InputEvent::Change | InputEvent::Focus | InputEvent::Blur
+                ) {
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         compose
     }
@@ -167,6 +176,7 @@ impl Conversation {
     }
 
     pub fn replace(&mut self, lines: Vec<Line>, reached_start: bool, loading: bool) {
+        let lines = super::activity::group_events(lines);
         self.rich.reconcile(&lines);
         self.loading = loading;
         self.unavailable = false;
@@ -364,6 +374,9 @@ impl Conversation {
             return div();
         };
         let t = cx.theme().colors;
+        if !line.notices.is_empty() {
+            return super::activity::event_group(line, cx);
+        }
         let own = line.sender == chat.user;
         let menu = MessageMenu::new(line, chat, self, cx);
         let selecting = !self.selection.is_empty();
@@ -492,6 +505,7 @@ impl Conversation {
                         ),
                 )
             })
+            .children(self.receipts(line, chat, cx))
             .when(line.pending, |s| {
                 s.child(label("发送中", 12., t.muted_foreground))
             })
@@ -788,6 +802,15 @@ impl Conversation {
             .size_full()
             .child(self.header(room, chat, narrow, window, cx))
             .child(self.messages(cx))
+            .when_some(self.typing.as_ref(), |s, (text, _)| {
+                s.child(
+                    label(text.clone(), 12., cx.theme().link)
+                        .debug_selector(|| "typing-users".into())
+                        .flex_none()
+                        .mx_5()
+                        .truncate(),
+                )
+            })
             .child(if !self.selection.is_empty() {
                 self.selection_bar(chat, cx)
             } else if let Some(event) = &self.context
@@ -864,6 +887,7 @@ impl Desktop {
         let room = selected.id.clone();
         chat.sending = Some(room.clone());
         let command = selected.mode.command(room, body);
+        self.stop_typing();
         self.command(command, window, cx);
     }
 }

@@ -47,10 +47,16 @@ pub enum Command {
     Accounts,
     Logout,
     Select(String),
+    RoomEvents(bool),
     Members(String),
     Read {
         room: String,
         event: String,
+        public: bool,
+    },
+    Typing {
+        room: String,
+        active: bool,
     },
     Presence {
         room: String,
@@ -140,6 +146,10 @@ pub enum Update {
         presence: Presence,
     },
     MembersChanged(String),
+    Typing {
+        room: String,
+        users: Vec<String>,
+    },
     Status(String),
     SearchCoverageChanged,
     SearchResults {
@@ -298,6 +308,7 @@ fn should_prefill(focus: Option<&str>, visible: usize) -> bool {
 }
 
 struct Timeline {
+    show_events: bool,
     pagination: Job<Result<bool>>,
     rich: crate::rich::Cache,
     permissions: Option<sable_core::protocol::RoomPermissionsView>,
@@ -362,6 +373,7 @@ impl Timeline {
                         item,
                         room_id.as_deref(),
                         self.permissions.as_ref(),
+                        self.show_events,
                     )
                 })
                 .collect(),
@@ -389,6 +401,9 @@ struct State {
     active: Option<Timeline>,
     images: tokio::task::JoinSet<()>,
     receipts: tokio::task::JoinSet<()>,
+    typing: Option<tokio::sync::watch::Sender<Option<String>>>,
+    public_receipts: bool,
+    show_events: bool,
 }
 
 impl State {
@@ -434,6 +449,11 @@ impl State {
             next_commands: Some(receiver),
             ..Default::default()
         };
+        client
+            .core
+            .run(sable_core::api::account::SetReadReceiptsParams { public: false })
+            .await
+            .map_err(failure)?;
         let directory = client.accounts().await;
         let accounts = directory
             .as_ref()
@@ -468,6 +488,7 @@ impl State {
         ensure!(!self.forwarding.busy(), "请等待转发完成");
         // These background tasks hold an Arc<Core> which will point at the
         // next account after authentication. Drain them *before* switching.
+        self.typing = None;
         tokio::join!(
             self.session_tasks.shutdown(),
             self.images.shutdown(),
@@ -524,6 +545,7 @@ impl State {
             self.lookup = Default::default();
         }
         let mut next = Timeline {
+            show_events: self.show_events,
             pagination: Job::default(),
             rich: Default::default(),
             permissions: permissions.ok(),
@@ -536,7 +558,14 @@ impl State {
         // immediately, then request one bounded history page in the background.
         let mut update = next.update();
         if let Update::Timeline { lines, loading, .. } = &mut update
-            && should_prefill(next.focus.as_deref(), lines.len())
+            && should_prefill(
+                next.focus.as_deref(),
+                lines
+                    .iter()
+                    .filter(|l| l.notices.is_empty())
+                    .take(20)
+                    .count(),
+            )
         {
             next.older(client);
             *loading = true;
@@ -730,9 +759,55 @@ impl State {
             }
             Command::Retry => client.retry().await?,
             Command::Foreground(active) => client.core.update_app_in_foreground(active).await,
+            Command::RoomEvents(enabled) => {
+                self.show_events = enabled;
+                if let Some(active) = &mut self.active {
+                    active.show_events = enabled;
+                    ui.send(active.update()).await?;
+                }
+            }
             Command::Select(room) => self.select(client, room, None, ui).await?,
             Command::Focus { room, event } => self.select(client, room, Some(event), ui).await?,
-            Command::Read { room, event } => {
+            Command::Typing { room, active } => {
+                if active
+                    && (self.locked
+                        || self
+                            .active
+                            .as_ref()
+                            .is_none_or(|t| t.room != room || t.focus.is_some()))
+                {
+                    return Ok(());
+                }
+                if !active
+                    && self
+                        .typing
+                        .as_ref()
+                        .is_none_or(|tx| tx.borrow().as_ref() != Some(&room))
+                {
+                    return Ok(());
+                }
+                let tx = self.typing.get_or_insert_with(|| {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    self.session_tasks
+                        .spawn(typing_worker(client.core.clone(), rx));
+                    tx
+                });
+                tx.send_replace(active.then_some(room));
+            }
+            Command::Read {
+                room,
+                event,
+                public,
+            } => {
+                if self.public_receipts != public {
+                    self.receipts.shutdown().await;
+                    client
+                        .core
+                        .run(sable_core::api::account::SetReadReceiptsParams { public })
+                        .await
+                        .map_err(failure)?;
+                    self.public_receipts = public;
+                }
                 if let Some(active) = &self.active
                     && !self.locked
                     && active.room == room
@@ -746,8 +821,7 @@ impl State {
                         .find(|id| id.as_str() == event)
                     && let Ok(room_id) = sable_core::ruma::RoomId::parse(room)
                 {
-                    // Use the shared core's private read receipts, targeted only at
-                    // the last event actually shown. Never mark a whole room by ID.
+                    // Target the last visible event. Private receipts are the default.
                     let request = sable_core::api::timeline::MarkReadParams {
                         room_id,
                         event_id: Some(event_id.clone()),
@@ -954,6 +1028,18 @@ impl State {
                     self.locked = locked;
                     ui.send(Update::Locked(locked)).await?;
                 }
+                CoreEvent::Typing { room_id, user_ids }
+                    if self
+                        .active
+                        .as_ref()
+                        .is_some_and(|t| t.focus.is_none() && t.room == room_id.as_str()) =>
+                {
+                    ui.send(Update::Typing {
+                        room: room_id.to_string(),
+                        users: user_ids.into_iter().map(|u| u.to_string()).collect(),
+                    })
+                    .await?;
+                }
                 CoreEvent::Presence {
                     user_id, presence, ..
                 } if self.account_id.is_some() => {
@@ -1109,6 +1195,27 @@ impl State {
     }
 }
 
+// One sender serializes notices. Intermediate keystrokes are coalesced while
+// the homeserver is slow. A delayed start cannot overtake a stop.
+async fn typing_worker(
+    core: std::sync::Arc<sable_core::Core>,
+    mut rx: tokio::sync::watch::Receiver<Option<String>>,
+) {
+    let mut previous: Option<String> = None;
+    while rx.changed().await.is_ok() {
+        let next = rx.borrow_and_update().clone();
+        if next != previous
+            && let Some(room) = previous.take()
+        {
+            let _ = crate::client::typing(&core, &room, false).await;
+        }
+        if let Some(room) = &next {
+            let _ = crate::client::typing(&core, room, true).await;
+        }
+        previous = next;
+    }
+}
+
 fn sync_status(status: SyncStatus) -> Update {
     Update::Status(
         match status {
@@ -1147,6 +1254,8 @@ async fn drive(client: &mut Client, mut commands: Receiver<Command>, ui: Sender<
                     Command::Select(_) | Command::Focus { .. } => "select",
                     Command::Search(_) => "search",
                     Command::Read {..} => "read",
+                    Command::RoomEvents(_) => "room-events",
+                    Command::Typing {..} => "typing",
                     Command::Members(_) | Command::Presence {..} => "members",
                     Command::Older => "older",
                     Command::OpenImage { .. } | Command::OpenInline { .. } => "image",
@@ -1244,6 +1353,7 @@ mod tests {
         let (ui, updates) = async_channel::bounded(4);
         let mut state = State {
             active: Some(Timeline {
+                show_events: false,
                 pagination: Default::default(),
                 rich: Default::default(),
                 permissions: None,

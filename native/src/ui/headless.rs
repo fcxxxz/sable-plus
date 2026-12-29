@@ -1164,3 +1164,211 @@ fn room_encryption_cannot_be_enabled_by_cancel_or_unknown_status(cx: &mut TestAp
     assert!(window.debug_bounds("encryption-Some(true)").is_some());
     assert!(commands.is_empty());
 }
+
+#[gpui::test]
+fn typing_and_read_receipts_are_room_scoped_and_private_by_default(cx: &mut TestAppContext) {
+    let (desktop, mut window, updates, commands) = workspace(cx);
+    window.update(|w, cx| desktop.update(cx, |this, cx| this.select(ROOM, w, cx)));
+    let mut line = super::sample_message();
+    line.receipts = vec![
+        ("@me:example.org".into(), Some(10)),
+        (ID.into(), Some(10000)),
+    ];
+    updates
+        .try_send(Update::Timeline {
+            room: ROOM.into(),
+            lines: vec![line],
+            loading: false,
+            reached_start: true,
+        })
+        .unwrap();
+    window.run_until_parked();
+    while commands.try_recv().is_ok() {}
+    window.simulate_input("before");
+    assert!(commands.is_empty());
+    updates
+        .try_send(Update::Typing {
+            room: "!other:example.org".into(),
+            users: vec![ID.into()],
+        })
+        .unwrap();
+    window.run_until_parked();
+    assert!(window.debug_bounds("typing-users").is_none());
+    updates
+        .try_send(Update::Typing {
+            room: ROOM.into(),
+            users: vec![ID.into()],
+        })
+        .unwrap();
+    window.run_until_parked();
+    assert!(window.debug_bounds("typing-users").is_some());
+    click(&mut window, "read-receipts");
+    assert!(window.debug_bounds("readers-1").is_some());
+    window.simulate_keystrokes("escape");
+    click(&mut window, "desktop-settings");
+    for option in ["share-typing", "share-receipts"] {
+        let bounds = window.debug_bounds(option).unwrap();
+        window.simulate_click(
+            point(bounds.right() - px(12.), bounds.center().y),
+            Modifiers::none(),
+        );
+    }
+    window.simulate_keystrokes("escape");
+    window.update(|w, cx| {
+        desktop.update(cx, |this, cx| {
+            let privacy = this.sharing();
+            assert!(privacy.typing && privacy.public_receipts);
+            this.select(ROOM, w, cx);
+        })
+    });
+    window.run_until_parked();
+    window.simulate_input("after");
+    assert!(matches!(commands.try_recv(),Ok(Command::Typing{room,active:true}) if room==ROOM));
+    assert!(commands.is_empty());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    window.run_until_parked();
+    assert!(matches!(commands.try_recv(),Ok(Command::Typing{room,active:false}) if room==ROOM));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(35));
+    window.run_until_parked();
+    window.update(|_, cx| {
+        let Screen::Chat(chat) = &desktop.read(cx).screen else {
+            panic!("expected chat")
+        };
+        assert!(chat.selected.as_ref().unwrap().typing.is_none());
+    });
+    let (send, _) = async_channel::bounded(4);
+    updates.try_send(session("other", send)).unwrap();
+    window.run_until_parked();
+    window.update(|_, cx| assert_eq!(desktop.read(cx).sharing(), Default::default()));
+}
+
+#[gpui::test]
+fn large_member_list_queries_only_on_user_action(cx: &mut TestAppContext) {
+    use sable_plus_native::bridge::Presence;
+    let (desktop, mut window, updates, commands) = workspace(cx);
+    window.update(|w, cx| {
+        desktop.update(cx, |this, cx| {
+            this.select(ROOM, w, cx);
+            this.show_members(w, cx);
+        })
+    });
+    let members = (0..500)
+        .map(|i| Member {
+            id: format!("@test{i:03}:example.org"),
+            name: format!("User {i}"),
+            real_name: None,
+            role: "成员".into(),
+            level: 0,
+        })
+        .collect();
+    updates
+        .try_send(Update::Members {
+            room: ROOM.into(),
+            members,
+        })
+        .unwrap();
+    window.run_until_parked();
+    let batch = || {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(180));
+        let mut chunks = std::iter::from_fn(|| commands.try_recv().ok()).filter_map(|c| {
+            if let Command::Presence { users, .. } = c {
+                Some(users)
+            } else {
+                None
+            }
+        });
+        let ids = chunks.next().unwrap_or_default();
+        assert!(chunks.next().is_none() && ids.len() <= 20);
+        ids
+    };
+    let first = batch();
+    assert!(!first.is_empty() && first.len() <= 10);
+    click(&mut window, "group-presence");
+    let second = batch();
+    assert_eq!(first, second);
+    let who = first[2].clone();
+    updates
+        .try_send(Update::Presence {
+            user: who.clone(),
+            presence: Presence::Online,
+        })
+        .unwrap();
+    updates
+        .try_send(Update::Presence {
+            user: first[0].clone(),
+            presence: Presence::Offline,
+        })
+        .unwrap();
+    window.run_until_parked();
+    assert!(batch().is_empty());
+    assert!(
+        window.debug_bounds("member-text-2").unwrap().top()
+            < window.debug_bounds("member-text-0").unwrap().top()
+    );
+    let pos = window.debug_bounds("member-text-0").unwrap().center();
+    window.simulate_mouse_move(pos, None, Modifiers::none());
+    window.simulate_event(gpui::ScrollWheelEvent {
+        position: pos,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-900.))),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    window.run_until_parked();
+    let next = batch();
+    assert!(!next.is_empty() && next.iter().all(|id| !first.contains(id)));
+    window.simulate_input("test401");
+    assert_eq!(batch(), vec!["@test401:example.org".to_string()]);
+}
+
+#[gpui::test]
+fn room_activity_is_grouped_in_place_after_toggle(cx: &mut TestAppContext) {
+    let (desktop, mut window, updates, commands) = workspace(cx);
+    window.update(|w, cx| desktop.update(cx, |this, cx| this.select(ROOM, w, cx)));
+    window.run_until_parked();
+    click(&mut window, "desktop-settings");
+    let field = window.debug_bounds("show-room-events").unwrap();
+    window.simulate_click(
+        point(field.right() - px(12.), field.center().y),
+        Modifiers::none(),
+    );
+    assert!(
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .any(|c| matches!(c, Command::RoomEvents(true)))
+    );
+    window.simulate_keystrokes("escape");
+    let lines = ["加入了房间", "修改了房间主题"]
+        .into_iter()
+        .enumerate()
+        .map(|(number, body)| {
+            let mut line = super::sample_message();
+            line.id = format!("notice-{number}");
+            line.notices.push((line.timestamp, body.into()));
+            line
+        })
+        .collect();
+    updates
+        .try_send(Update::Timeline {
+            room: ROOM.into(),
+            lines,
+            reached_start: true,
+            loading: false,
+        })
+        .unwrap();
+    window.run_until_parked();
+    click(&mut window, "room-notices");
+    assert!(window.debug_bounds("notice-list-2").is_some());
+    window.simulate_keystrokes("escape");
+    click(&mut window, "desktop-settings");
+    let field = window.debug_bounds("show-room-events").unwrap();
+    window.simulate_click(
+        point(field.right() - px(12.), field.center().y),
+        Modifiers::none(),
+    );
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(Command::RoomEvents(false))
+    ));
+}

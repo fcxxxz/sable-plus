@@ -8,10 +8,10 @@
 
 - [ ] **P01** 输入域名或完整服务器地址，再填不同域名的 MXID → 手填服务器优先，清空后可重新发现，错误地址可修正。 `src/lib/features/auth/login/LoginForm.svelte`
 - [ ] **P02** 在 macOS 按 ⌘⇧S、Windows 按 Ctrl+Shift+S → 后台唤起、最小化恢复、前台隐藏。关闭「桌面 → 窗口」开关或退出后释放组合键，Linux 无此开关。 `electron/src/window-hotkey.ts`
-- [ ] **P03** 消息搜索切换本房间和全部房间，保留关键词与发送者条件 → 结果范围对应，按相关度、最新、最早均可重排。 `src/lib/features/search/SearchView.svelte`
+- [x] **P03** 消息搜索切换本房间和全部房间，保留关键词与发送者条件 → 结果范围对应，按相关度、最新、最早均可重排。 `src/lib/features/search/SearchView.svelte`
 - [ ] **P04** 允许服务器搜索，在单房间为同一关键词建立超过 30 条本地索引记录，让服务器首屏成功返回空 → 最新或相关度排序只补查本地一次，翻页沿用来源和顺序。最早排序、仅本地、服务器已有结果后翻到末页均不重复补查。 `src/lib/features/search/message-search.svelte.ts`
 - [x] **P05** 按昵称及 MXID 搜同名成员，复制其中一人的 ID，关闭显示 ID 后重开 → 默认同时显示昵称和 MXID，复制不打开资料卡，显示偏好保留，匹配数与总数分开。 `src/lib/features/room/members/MembersDrawer.svelte`
-- [ ] **P06** 在大群滚动、过滤、切换在线分组 → 未知状态不误判离线，每次只为可见成员补查至多 20 人，状态返回引起的重排不连续触发请求。 `src/lib/features/room/members/visible-member-presence.ts`
+- [x] **P06** 在大群滚动、过滤、切换在线分组 → 未知状态不误判离线，每次只为可见成员补查至多 20 人，状态返回引起的重排不连续触发请求。 `src/lib/features/room/members/visible-member-presence.ts`
 - [ ] **P07** 比较 Pylon 和普通房间中权力等级 75、50、100 的成员 → Pylon 分别显示群主、管理员、Matrix 房管，自定义标签优先，实际授权不变。 `src/lib/features/room/members/power-tags.ts`
 - [ ] **P08** 分别拖动成员、讨论串和搜索面板，缩窄再放宽窗口 → 输入区可用，成员筛选、搜索条件和排序仍在，重开恢复已提交的宽度。 `src/lib/features/room/room-panel-size.svelte.ts`
 - [ ] **P09** 断网打开 Rust、Python、JSON 和未知语言的多行代码，开关行号与自动换行，切换明暗主题并复制 → 内置语法有高亮，无法高亮时保留原文，复制内容不含行号。 `src/lib/ui/code-highlight.ts`
@@ -60,7 +60,7 @@
 ## 时间线、输入与消息操作
 
 - [ ] **M01** 打开有未读的长历史，上滚加载旧页，同时接收新消息，再跳指定时间和最新消息 → 阅读位置稳定、事件无重复，日期、未读线和跳转目标正确。 `src/lib/features/room/timeline/TimelineList.svelte`、`src/lib/features/room/timeline/JumpToTimeDialog.svelte`
-- [ ] **M02** 让 B 输入、发送、阅读并更改房间状态 → 输入提示消退，回执可展开到具体人员与时间，入退群等事件按偏好分组或隐藏。 `src/lib/features/room/timeline/TypingIndicator.svelte`、`src/lib/features/room/timeline/ReceiptsDialog.svelte`
+- [x] **M02** 让 B 输入、发送、阅读并更改房间状态 → 输入提示消退，回执可展开到具体人员与时间，入退群等事件按偏好分组或隐藏。 `src/lib/features/room/timeline/TypingIndicator.svelte`、`src/lib/features/room/timeline/ReceiptsDialog.svelte`
 - [ ] **M03** 用中文输入法选词、跨行粘贴、撤销重做、切换回车行为和展开编辑器 → 选词不误发，换行保留，发送一次只生成一条消息。 `src/lib/features/composer/editor/ComposerEditor.svelte`
 - [ ] **M04** 在两个房间和各自讨论串写不同草稿，进入编辑旧消息后取消再切换 → 分账号、房间和讨论串恢复原草稿，发送仅清空当前草稿。 `src/lib/features/composer/RoomComposer.svelte`
 - [ ] **M05** 组合粗体、引用、链接、行内代码、剧透、用户及房间提及，切换富文本设置 → 对端格式和真实提及对象正确，剧透须主动揭示。 `src/lib/features/composer/ComposerFormatting.svelte`、`src/lib/features/room/messages/FormattedBody.svelte`

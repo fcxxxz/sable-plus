@@ -687,6 +687,7 @@ impl Desktop {
             Command::Select(id.to_owned())
         };
         chat.selected = Some(next);
+        self.stop_typing();
         self.command(command, window, cx);
     }
 }

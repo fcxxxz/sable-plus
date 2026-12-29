@@ -6,7 +6,7 @@ impl Desktop {
     pub(super) fn restore_preferences(&mut self, prefs: Preferences) {
         self.prefs = prefs;
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        if let Err(error) = self.hotkey.enable(prefs.window_hotkey) {
+        if let Err(error) = self.hotkey.enable(self.prefs.window_hotkey) {
             self.hotkey_error = Some(error);
         }
     }
@@ -113,8 +113,14 @@ impl Desktop {
             cx.observe(&desktop, |_, _, cx| cx.notify()).detach();
             SettingsPanel(desktop.downgrade())
         });
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title("桌面设置").w(px(440.)).child(panel.clone())
+        window.open_dialog(cx, move |dialog, w, _| {
+            dialog.title("桌面设置").w(px(440.)).child(
+                col()
+                    .id("settings-scroll")
+                    .max_h(w.viewport_size().height * 0.64)
+                    .overflow_y_scroll()
+                    .child(div().flex_none().w_full().child(panel.clone())),
+            )
         });
     }
 }
@@ -129,14 +135,16 @@ impl Render for SettingsPanel {
         };
         let this = view.read(cx);
         let ids = desktop.clone();
+        let events = desktop.clone();
         let reset = desktop.clone();
         let security = desktop.clone();
-        let prefs = this.prefs;
+        let prefs = &this.prefs;
         let t = cx.theme().colors;
         let content = col().debug_selector(|| "desktop-panel".into()).gap_4();
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let content = content.child(this.shortcut_row(cx, desktop.clone()));
         content
+            .children(this.sharing_controls(cx, desktop.clone()))
             .child(
                 Button::new("security")
                     .debug_selector(|| "security".into())
@@ -158,6 +166,22 @@ impl Render for SettingsPanel {
                             w.refresh();
                         },
                     )),
+            )
+            .child(
+                row()
+                    .debug_selector(|| "show-room-events".into())
+                    .child(label("合并显示入退群和房间变更", 14., t.foreground).flex_1())
+                    .child(
+                        Switch::new("show-events")
+                            .checked(prefs.show_room_events)
+                            .on_click(move |checked, w, cx| {
+                                let _ = events.update(cx, |this, cx| {
+                                    this.prefs.show_room_events = *checked;
+                                    this.save_preferences(w, cx);
+                                    this.command(Command::RoomEvents(*checked), w, cx);
+                                });
+                            }),
+                    ),
             )
             .child(
                 row()
