@@ -27,6 +27,14 @@ use crate::{
 const SERVICE: &str = "io.github.fcxxxz.sable-plus-native";
 
 pub enum Command {
+    Explore {
+        request: crate::discovery::Request,
+        reply: crate::discovery::Reply,
+    },
+    Inbox {
+        request: crate::inbox::Request,
+        reply: crate::inbox::Reply,
+    },
     Login {
         server: String,
         user: String,
@@ -124,6 +132,9 @@ pub enum Command {
 }
 
 pub enum Update {
+    Spaces(Vec<crate::discovery::Space>),
+    InboxChanged,
+    Invitations(Vec<crate::inbox::Entry>),
     Preferences(crate::preferences::Preferences),
     Session {
         current: Option<SessionInfo>,
@@ -387,6 +398,7 @@ impl Timeline {
 struct State {
     next_commands: Option<Receiver<Command>>,
     session_tasks: tokio::task::JoinSet<()>,
+    discovery: std::sync::Arc<crate::discovery::Discovery>,
     pending_encryption: std::collections::HashSet<String>,
     verification: std::collections::HashMap<String, (u64, sable_core::protocol::VerificationView)>,
     verification_revision: u64,
@@ -526,6 +538,14 @@ impl State {
             let _ = client.unsubscribe(previous.subscription).await;
         }
         ui.send(Update::Rooms(projected)).await?;
+        if let Some(rooms) = &self.rooms {
+            ui.send(Update::Spaces(crate::discovery::spaces(&rooms.rooms)))
+                .await?;
+            ui.send(Update::Invitations(
+                crate::inbox::invitations(&rooms.rooms).items,
+            ))
+            .await?;
+        }
         Ok(())
     }
 
@@ -648,6 +668,39 @@ impl State {
                 self.before_transition().await?;
                 self.transition(client, client.login(&server, &user, password).await, ui)
                     .await?;
+            }
+            Command::Explore { request, reply } => {
+                let discovery = self.discovery.clone();
+                if self.account_id.is_none() || self.locked {
+                    let _ = reply.send(Err("账号不可用".into()));
+                    return Ok(());
+                }
+                let core = client.core.clone();
+                while self.session_tasks.try_join_next().is_some() {}
+                self.session_tasks.spawn(async move {
+                    let result = discovery
+                        .execute(&core, request)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = reply.send(result);
+                });
+            }
+            Command::Inbox { request, reply } => {
+                if self.account_id.is_none()
+                    || (self.locked && matches!(request, crate::inbox::Request::Change(_)))
+                {
+                    let _ = reply.send(Err("没有可用的登录会话或账号已锁定".into()));
+                    return Ok(());
+                }
+                let core = client.core.clone();
+                while self.session_tasks.try_join_next().is_some() {}
+                self.session_tasks.spawn(async move {
+                    let _ = reply.send(
+                        crate::inbox::execute(&core, request)
+                            .await
+                            .map_err(|e| e.to_string()),
+                    );
+                });
             }
             Command::RoomSettings {
                 room,
@@ -1022,6 +1075,14 @@ impl State {
                 break;
             };
             match current {
+                CoreEvent::InboxChanged if self.account_id.is_some() => {
+                    ui.send(Update::InboxChanged).await?
+                }
+                CoreEvent::AccountDataChanged { event_type }
+                    if event_type == "pl.chrome.bookmarks.index" =>
+                {
+                    ui.send(Update::InboxChanged).await?
+                }
                 CoreEvent::AccountLockChanged { account_id, locked }
                     if self.account_id.as_ref() == Some(&account_id) =>
                 {
@@ -1187,6 +1248,12 @@ impl State {
                 }
             }
             ui.send(Update::Rooms(view::rooms(&list.rooms))).await?;
+            ui.send(Update::Spaces(crate::discovery::spaces(&list.rooms)))
+                .await?;
+            ui.send(Update::Invitations(
+                crate::inbox::invitations(&list.rooms).items,
+            ))
+            .await?;
         }
         if timeline_dirty && let Some(active) = &mut self.active {
             ui.send(active.update()).await?;
@@ -1250,6 +1317,8 @@ async fn drive(client: &mut Client, mut commands: Receiver<Command>, ui: Sender<
                     Command::SwitchAccount(_) => "switch",
                     Command::Security{..} => "security",
                     Command::RoomSettings{..}=>"room-settings",
+                    Command::Inbox{..}=>"inbox",
+                    Command::Explore{..}=>"explore",
                     Command::Accounts | Command::RemoveAccount(_) => "accounts",
                     Command::Select(_) | Command::Focus { .. } => "select",
                     Command::Search(_) => "search",

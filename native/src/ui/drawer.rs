@@ -7,6 +7,7 @@ const MIN_CHAT: f32 = 400.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Panel {
+    Inbox,
     History,
     Members,
 }

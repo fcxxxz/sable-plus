@@ -39,6 +39,10 @@ impl AssetSource for Assets {
             "members" => stroke!(
                 "M4 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0M1 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 4a3.5 3.5 0 0 1 0 7M18 14q5 1 5 6v1"
             ),
+            "plus" => stroke!("M5 12h14M12 5v14"),
+            "inbox" => stroke!("M3 13L6 4h12l3 9v6H3ZM3 13h6l1 3h4l1-3h6"),
+            "bookmark" => stroke!("M6 21V4q0-1 1-1h10q1 0 1 1v17l-6-4Z"),
+            "pin" => stroke!("M15 3l6 6-3 1-4 4-1 5-8-8 5-1 4-4ZM3 21l6-6"),
             "account" => {
                 stroke!("M8 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1")
             }

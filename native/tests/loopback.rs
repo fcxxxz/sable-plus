@@ -1308,11 +1308,448 @@ async fn room_settings() -> Result<()> {
         },
     )
     .await?;
+    test_saved_messages(&alice, &bob, room, result["text"].as_str().unwrap()).await?;
     alice.shutdown().await;
     bob.shutdown().await;
     fs::write(
         fixture.directory.join("secured.json"),
         serde_json::to_vec(&result)?,
     )?;
+    Ok(())
+}
+
+async fn test_saved_messages(alice: &Client, bob: &Client, room: &str, event: &str) -> Result<()> {
+    use sable_plus_native::inbox::{self, Change, Kind, Request, Response, Tab};
+    async fn saved(client: &Client, room: &str, event: &str, tab: Tab) -> Result<bool> {
+        let Response::Page(page) = inbox::execute(
+            &client.core,
+            Request::Load {
+                tab,
+                room: Some(room.into()),
+                before: None,
+            },
+        )
+        .await?
+        else {
+            anyhow::bail!("wrong library result")
+        };
+        let item = page.items.iter().find(|entry| {
+            entry.room == room && matches!(&entry.kind,Kind::Event{event:id,..} if id==event)
+        });
+        if tab == Tab::Bookmarks {
+            ensure!(
+                item.is_none_or(|row| !row.text.contains(TEXT)),
+                "encrypted bookmark exposed a preview"
+            );
+        }
+        Ok(item.is_some())
+    }
+    for value in [true, false] {
+        let Response::Confirm(change) = inbox::execute(
+            &alice.core,
+            Request::Check {
+                room: room.into(),
+                event: event.into(),
+                pin: false,
+            },
+        )
+        .await?
+        else {
+            anyhow::bail!("bookmark check")
+        };
+        ensure!(matches!(&change, Change::Bookmark{value:v,..} if *v==value));
+        inbox::execute(&alice.core, Request::Change(change)).await?;
+        timeout(WAIT, async {
+            while saved(alice, room, event, Tab::Bookmarks).await? != value {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("wait for bookmark")??;
+        ensure!(
+            !saved(bob, room, event, Tab::Bookmarks).await?,
+            "shared a personal bookmark"
+        );
+        inbox::execute(
+            &alice.core,
+            Request::Change(Change::Pin {
+                room: room.into(),
+                event: event.into(),
+                value,
+            }),
+        )
+        .await?;
+        timeout(WAIT, async {
+            while saved(bob, room, event, Tab::Pins).await? != value {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("wait for room pin")??;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated Synapse in tests/loopback.py"]
+async fn invitations_and_requests() -> Result<()> {
+    use sable_core::api::rooms::ListItemParams;
+    use sable_plus_native::discovery::{
+        Address, Create, Discovery, Request as Find, Response as Found,
+    };
+    use sable_plus_native::inbox::{self, Change, Kind, Request, Response, Tab};
+    let fixture = Fixture::open()?;
+    let finder = Discovery::default();
+    let (mut bob, b) = fixture.login("bob").await?;
+    timeout(WAIT, fixture.subscribe(&mut bob)).await??;
+    let (mut alice, _) = fixture.login("alice").await?;
+    timeout(WAIT, fixture.subscribe(&mut alice)).await??;
+    let template = Create {
+        name: "审批测试".into(),
+        topic: "申请加入".into(),
+        alias: String::new(),
+        version: String::new(),
+        invites: String::new(),
+        space: false,
+        public: false,
+        ask: true,
+        encrypted: false,
+        federate: false,
+        parent: None,
+    };
+    for accept in [false, true] {
+        let Found::Open(room, _) = finder
+            .execute(&alice.core, Find::Create(template.clone()))
+            .await?
+        else {
+            unreachable!()
+        };
+        let room_id = sable_core::ruma::RoomId::parse(&room)?;
+        let address = Address::parse(&room)?;
+        let Found::Preview(details) = finder
+            .execute(&bob.core, Find::Preview(address))
+            .await
+            .context("preview knock room")?
+        else {
+            unreachable!()
+        };
+        ensure!(details.id == room && details.can_knock && !details.joined);
+        ensure!(matches!(
+            finder
+                .execute(
+                    &bob.core,
+                    Find::Enter {
+                        target: details.target,
+                        knock: true
+                    }
+                )
+                .await?,
+            Found::Knocked
+        ));
+        let action = Change::Knock {
+            room: room.clone(),
+            user: b.user_id.to_string(),
+            accept,
+        };
+        timeout(WAIT,async{
+            loop{
+                let Response::Page(page)=inbox::execute(&alice.core,Request::Load{tab:Tab::Knocks,room:None,before:None}).await? else {unreachable!()};
+                if page.items.iter().any(|i|i.room==room && matches!(&i.kind,Kind::Knock{user,can_accept:true,can_deny:true} if user==b.user_id.as_str())){break;}
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            Ok::<_,anyhow::Error>(())
+        }).await.context("read join requests")??;
+        inbox::execute(&alice.core, Request::Change(action)).await?;
+        if !accept {
+            alice
+                .core
+                .run(sable_core::api::rooms::InviteParams {
+                    room_id: room_id.clone(),
+                    user_id: b.user_id.clone(),
+                })
+                .await
+                .map_err(|e| anyhow!("fresh invite: {:?}", e.code))?;
+        }
+        timeout(WAIT, async {
+            let mut snapshot = bob.rooms().await?;
+            // Room list subscriptions start empty. The first Reset diff carries the initial rows.
+            while !inbox::invitations(&snapshot.rooms)
+                .items
+                .iter()
+                .any(|item| item.room == room)
+            {
+                if let CoreEvent::RoomListDiff {
+                    subscription,
+                    diffs,
+                    ..
+                } = bob.events.recv().await.context("room list ended")?
+                    && subscription == snapshot.subscription
+                {
+                    apply_diffs(&mut snapshot.rooms, diffs)?;
+                }
+            }
+            bob.unsubscribe(snapshot.subscription).await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("invite in room list")??;
+        inbox::execute(
+            &bob.core,
+            Request::Change(Change::Invite {
+                room: room.clone(),
+                accept,
+            }),
+        )
+        .await?;
+        let mut last = String::new();
+        timeout(WAIT, async {
+            loop {
+                let current = bob
+                    .core
+                    .run(ListItemParams {
+                        room_id: room_id.clone(),
+                    })
+                    .await;
+                let remote = alice
+                    .core
+                    .run(sable_core::api::members::MemberParams {
+                        room_id: room_id.clone(),
+                        user_id: b.user_id.clone(),
+                    })
+                    .await;
+                let membership = remote
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.as_ref())
+                    .map(|m| m.membership);
+                let local = current.as_ref().map(|v| v.state).map_err(|e| &e.code);
+                last = format!("observer={membership:?}, local={local:?}");
+                let consistent = if accept {
+                    matches!(membership, Some(sable_core::protocol::MembershipView::Join))
+                        && matches!(local, Ok(RoomStateView::Joined))
+                } else {
+                    matches!(
+                        membership,
+                        Some(sable_core::protocol::MembershipView::Leave)
+                    ) && matches!(
+                        local,
+                        Ok(RoomStateView::Left) | Err(sable_core::protocol::RpcCode::UnknownRoom)
+                    )
+                };
+                if consistent {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await
+        .with_context(|| format!("membership after invitation accept={accept} {last}"))?;
+        ensure!(
+            inbox::execute(
+                &bob.core,
+                Request::Change(Change::Invite {
+                    room: room.clone(),
+                    accept: false
+                })
+            )
+            .await
+            .is_err(),
+            "stale invitation must not remove a joined member"
+        );
+    }
+    let space = Create {
+        space: true,
+        ask: false,
+        alias: "space-test".into(),
+        ..template.clone()
+    };
+    let Found::Open(parent, _) = finder
+        .execute(&alice.core, Find::Create(space.clone()))
+        .await
+        .context("create space")?
+    else {
+        unreachable!()
+    };
+    ensure!(
+        finder
+            .execute(&alice.core, Find::Create(space))
+            .await
+            .is_err(),
+        "duplicate alias accepted"
+    );
+    let child = Create {
+        parent: Some(parent.clone()),
+        alias: "child-test".into(),
+        ask: false,
+        ..template.clone()
+    };
+    let Found::Open(child_id, _) = finder
+        .execute(&alice.core, Find::Create(child))
+        .await
+        .context("child room")?
+    else {
+        unreachable!()
+    };
+    let mut list = alice.rooms().await?;
+    timeout(WAIT, async {
+        loop {
+            let spaces = sable_plus_native::discovery::spaces(&list.rooms);
+            if spaces
+                .iter()
+                .any(|s| s.id == parent && s.children.contains(&child_id))
+            {
+                break;
+            }
+            if let CoreEvent::RoomListDiff {
+                subscription,
+                diffs,
+                ..
+            } = alice.events.recv().await.context("space list ended")?
+                && subscription == list.subscription
+            {
+                apply_diffs(&mut list.rooms, diffs)?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("parent space contains child")??;
+    let link = Address::parse(&format!("https://matrix.to/#/@bob:{}", fixture.host))?;
+    let Found::Preview(profile) = finder
+        .execute(&alice.core, Find::Preview(link))
+        .await
+        .context("DM preview")?
+    else {
+        unreachable!()
+    };
+    ensure!(profile.id == b.user_id.as_str());
+    let dm = || Find::Enter {
+        target: profile.target.clone(),
+        knock: false,
+    };
+    let Found::Open(one, _) = finder
+        .execute(&alice.core, dm())
+        .await
+        .context("DM creation")?
+    else {
+        unreachable!()
+    };
+    let Found::Open(two, _) = finder
+        .execute(&alice.core, dm())
+        .await
+        .context("reuse DM")?
+    else {
+        unreachable!()
+    };
+    ensure!(one == two, "DM duplicated");
+    let unsupported = Create {
+        version: "unsupported-test-version".into(),
+        ..template.clone()
+    };
+    ensure!(
+        finder
+            .execute(&alice.core, Find::Create(unsupported))
+            .await
+            .is_err()
+    );
+    let nested = Create {
+        parent: Some(parent.clone()),
+        space: true,
+        name: "子空间".into(),
+        ask: false,
+        ..template.clone()
+    };
+    let Found::Open(nested, _) = finder
+        .execute(&alice.core, Find::Create(nested))
+        .await
+        .context("new subspace")?
+    else {
+        unreachable!()
+    };
+    ensure!(nested != parent);
+    let public = Create {
+        name: "NativeDirectoryDemo".into(),
+        alias: "native-directory".into(),
+        public: true,
+        ask: false,
+        federate: false,
+        version: "10".into(),
+        ..template
+    };
+    let Found::Open(id, _) = finder
+        .execute(&alice.core, Find::Create(public))
+        .await
+        .context("new public room")?
+    else {
+        unreachable!()
+    };
+    use sable_plus_native::discovery::Directory;
+    let lookup = |category, query: &str| Find::Search {
+        category,
+        query: query.to_owned(),
+        server: String::new(),
+        cursor: None,
+    };
+    let target = timeout(Duration::from_secs(12), async {
+        loop {
+            let Found::Results(groups, _) = finder
+                .execute(&bob.core, lookup(Directory::Rooms, "NativeDirectoryDemo"))
+                .await
+                .context("public directory")?
+            else {
+                unreachable!()
+            };
+            if let Some(item) = groups.into_iter().find(|item| item.id == id) {
+                return Ok::<_, anyhow::Error>(item.address);
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    })
+    .await
+    .context("room not published")??;
+    let Found::Preview(preview) = finder.execute(&bob.core, Find::Preview(target)).await? else {
+        unreachable!()
+    };
+    ensure!(preview.can_join && !preview.joined);
+    let Found::Open(joined, _) = finder
+        .execute(
+            &bob.core,
+            Find::Enter {
+                target: preview.target,
+                knock: false,
+            },
+        )
+        .await
+        .context("join public room")?
+    else {
+        unreachable!()
+    };
+    ensure!(joined == id);
+    timeout(WAIT, async {
+        loop {
+            let Found::Results(people, _) = finder
+                .execute(&alice.core, lookup(Directory::People, "bob"))
+                .await
+                .context("user directory")?
+            else {
+                unreachable!()
+            };
+            if people.iter().any(|person| person.id == b.user_id.as_str()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("user directory did not index a shared member")??;
+    fs::write(fixture.directory.join("public-room"), id)?;
+    fs::write(fixture.directory.join("subspace"), nested)?;
+    fs::write(fixture.directory.join("parent-space"), parent)?;
+    bob.shutdown().await;
+    alice.shutdown().await;
+    fs::write(fixture.directory.join("inbox-verified"), b"ok")?;
     Ok(())
 }

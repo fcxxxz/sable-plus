@@ -48,7 +48,7 @@
 
 - [ ] **N01** 在首页、私聊、房间和空间间切换，收藏、标为未读、按最近活动或名称排序，再重启 → 当前选择、排序、预览和未读标记符合侧栏偏好。 `src/lib/features/sidebar/RoomNav.svelte`、`src/lib/features/sidebar/RoomOptionsMenu.svelte`
 - [ ] **N02** 在侧栏固定空间、调整顺序、更换图标、重命名文件夹并移出空间 → 组织方式保留，移出文件夹不退出空间。 `src/lib/features/sidebar/NavigationRail.svelte`、`src/lib/features/sidebar/RailFolderMenu.svelte`
-- [ ] **N03** 从目录、地址或 Matrix 链接寻找房间和用户，试着加入、敲门、发起私聊以及打开已加入房间 → 预览、目标和申请状态正确，不重复创建已有会话。 `src/lib/features/room/discovery/FindOrJoinDialog.svelte`、`src/lib/features/direct/CreateChatForm.svelte`
+- [x] **N03** 从目录、地址或 Matrix 链接寻找房间和用户，试着加入、敲门、发起私聊以及打开已加入房间 → 预览、目标和申请状态正确，不重复创建已有会话。 `src/lib/features/room/discovery/FindOrJoinDialog.svelte`、`src/lib/features/direct/CreateChatForm.svelte`
 - [ ] **N04** 从收件箱切换通知、邀请、入群申请和书签，接受或拒绝，点消息跳转 → 选中正确房间及事件，列表和未读数同步更新。 `src/lib/features/inbox/InboxView.svelte`
 - [ ] **N05** 组合短语、发送者、房间、空间及日期过滤，删除筛选并快速改词 → 结果有上下文、能跳原文，无法解析的条件和空空间不扩大搜索，迟到结果不覆盖新词。 `src/lib/features/search/SearchView.svelte`
 - [ ] **N06** 制造重复命中、下一页失败和索引更新，随后重试及刷新 → 保留已加载页，重试原偏移量，重复事件只显示一次，刷新提示可用。 `src/lib/features/search/message-search.svelte.ts`
@@ -67,7 +67,7 @@
 - [ ] **M06** 从自动补全运行斜杠命令和机器人命令，缺参数或权限时重试 → 显示用法或错误，成功操作只影响目标房间。 `src/lib/features/composer/slash-commands.ts`、`src/lib/features/composer/BotCommandForm.svelte`
 - [ ] **M07** 断网发送两条，恢复后对失败消息分别重试和删除 → 本地待发、失败及成功可区分，对端只收到一份重试成功的消息。 `src/lib/features/room/timeline/TimelineSendFailure.svelte`
 - [ ] **M08** 回复、跳转原文、编辑自己的消息、查看历史差异、撤回并填写原因 → 两端引用及修订一致，普通用户不能修改他人消息。 `src/lib/features/room/messages/MessageActions.svelte`、`src/lib/features/room/messages/EditHistoryDialog.svelte`
-- [ ] **M09** 添加及撤销反应、查看参与人、复制文本和链接、收藏与置顶再取消 → 反应计数正确，个人书签与房间共享置顶分离。 `src/lib/features/room/messages/MessageContextMenu.svelte`、`src/lib/features/room/RoomPinList.svelte`
+- [x] **M09** 添加及撤销反应、查看参与人、复制文本和链接、收藏与置顶再取消 → 反应计数正确，个人书签与房间共享置顶分离。 `src/lib/features/room/messages/MessageContextMenu.svelte`、`src/lib/features/room/RoomPinList.svelte`
 - [ ] **M10** 多选己方和他人消息，复制、收藏、举报、删除并模拟部分失败 → 按权限限制操作，显示处理进度，部分失败时只保留失败项选中，取消不误删。 `src/lib/features/room/messages/MessageSelectionBar.svelte`
 - [ ] **M11** 从一条消息建讨论串，另一端回复，再从未读讨论串列表打开、置顶、从侧栏移除并恢复 → 根消息、回复数、最新摘要和已读状态更新，发送落在指定串。 `src/lib/features/room/conversation/ThreadView.svelte`、`src/lib/features/room/RoomThreadsPanel.svelte`
 - [ ] **M12** 定时发送，编辑计划、立即发送、删除并撤销，再测服务器不支持定时的情形 → 列表、时间及发送次数正确，不支持时不误报成功。 `src/lib/features/composer/ScheduledMessages.svelte`
@@ -85,7 +85,7 @@
 
 ## 房间、空间与管理
 
-- [ ] **R01** 新建私密和公开房间、空间及子空间，指定父空间、别名、邀请人、版本和联邦选项 → 创建结果与选项一致，冲突别名、无效成员和不支持的选项有反馈。 `src/lib/features/room/discovery/CreateRoomForm.svelte`
+- [x] **R01** 新建私密和公开房间、空间及子空间，指定父空间、别名、邀请人、版本和联邦选项 → 创建结果与选项一致，冲突别名、无效成员和不支持的选项有反馈。 `src/lib/features/room/discovery/CreateRoomForm.svelte`
 - [ ] **R02** 在空间大厅添加已有房间、重排、移到子空间、标为推荐及批量加入 → 层级和顺序更新，部分失败可辨，移除关联不删除房间。 `src/lib/features/room/spaces/SpaceLobby.svelte`
 - [ ] **R03** 修改名称、主题、头像、横幅、加入规则和历史可见性，来回转换私聊标记 → 另一端可见共享变更，受限用户只读，房间分类正确。 `src/lib/features/room/settings/RoomGeneralSettings.svelte`
 - [ ] **R04** 新建别名、设置主地址、在目录发布并撤下，查看桥接网络和机器人 → 新地址可解析，目录跟随发布状态，桥信息与目标房间一致。 `src/lib/features/room/settings/RoomAddressSettings.svelte`、`src/lib/features/room/settings/RoomBridgesSettings.svelte`

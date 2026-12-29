@@ -14,4 +14,6 @@ pub mod security;
 pub mod syntax;
 pub mod view;
 
+pub mod discovery;
+pub mod inbox;
 pub mod verification;

@@ -245,6 +245,9 @@ impl Desktop {
                 }
                 chat.focus.focus(window);
             }
+            Operation::Bookmark | Operation::Pin => {
+                self.check_saved(room, event.unwrap(), action == Operation::Pin, window, cx)
+            }
             Operation::Forward => self.show_forward(vec![event.unwrap()], window, cx),
             Operation::History => {
                 let event = event.unwrap();

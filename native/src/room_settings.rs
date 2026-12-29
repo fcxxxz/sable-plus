@@ -66,7 +66,7 @@ impl Action {
 
 pub type Reply = tokio::sync::oneshot::Sender<Result<Details, String>>;
 
-fn disabled(well_known: &serde_json::Value) -> bool {
+pub(crate) fn disabled(well_known: &serde_json::Value) -> bool {
     well_known
         .get("io.element.e2ee")
         .or_else(|| well_known.get("im.vector.riot.e2ee"))

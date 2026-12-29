@@ -10,6 +10,9 @@ pub(in crate::ui) fn destination(raw: &str) -> Option<Url> {
     {
         return None;
     }
+    if raw.starts_with("matrix:") && sable_plus_native::discovery::Address::parse(raw).is_ok() {
+        return Url::parse(raw).ok();
+    }
     let (scheme, rest) = raw.split_once("://")?;
     if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
         || rest.starts_with('/')
@@ -21,7 +24,11 @@ pub(in crate::ui) fn destination(raw: &str) -> Option<Url> {
 }
 
 pub(in crate::ui) fn confirm(url: &Url, window: &mut Window, cx: &mut App) {
-    let origin = url.origin().ascii_serialization();
+    let origin = if url.scheme() == "matrix" {
+        "Matrix".to_owned()
+    } else {
+        url.origin().ascii_serialization()
+    };
     let address = url.as_str().to_owned();
     window.open_dialog(cx, move |dialog, _, cx| {
         let address = address.clone();

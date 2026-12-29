@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Operation {
+    Bookmark,
+    Pin,
     Reply,
     Edit,
     Copy,
@@ -22,6 +24,8 @@ use Operation::*;
 impl Operation {
     fn label(self) -> (&'static str, &'static str) {
         match self {
+            Bookmark => ("个人收藏…", "bookmark"),
+            Pin => ("房间置顶…", "pin"),
             Reply => ("回复", "reply"),
             Edit => ("编辑", "edit"),
             Copy => ("复制消息", "copy"),
@@ -39,6 +43,8 @@ impl Operation {
         let remote = line.event.is_some() && !line.removed && !line.failed && !line.pending;
         let write = !chat.locked && !chat.busy() && !active.unavailable;
         match self {
+            Bookmark => write && remote && !chat.inbox.changing,
+            Pin => write && remote && line.can_pin && !chat.inbox.changing,
             Reply => write && remote && active.mode.edit.is_none(),
             Edit => write && remote && line.editable && active.mode.edit.is_none(),
             Copy => !line.removed && !line.body.is_empty(),
@@ -82,7 +88,8 @@ impl MessageMenu {
         cx: &Context<Desktop>,
     ) -> Rc<Self> {
         let items = [
-            Reply, Edit, Copy, Link, History, Forward, Select, Retry, Discard, Redact,
+            Reply, Edit, Copy, Link, History, Forward, Bookmark, Pin, Select, Retry, Discard,
+            Redact,
         ]
         .into_iter()
         .filter(|op| op.allowed(line, chat, active))

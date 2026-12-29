@@ -1,6 +1,7 @@
 mod accounts;
 mod actions;
 mod activity;
+mod discovery;
 mod draft;
 mod drawer;
 mod files;
@@ -11,6 +12,7 @@ mod history;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod hotkey;
 mod images;
+mod inbox;
 mod login;
 mod members;
 mod menu;
@@ -160,6 +162,8 @@ impl Desktop {
                         Command::SwitchAccount(_) => "switch",
                         Command::Security { .. } => "security",
                         Command::RoomSettings { .. } => "room-settings",
+                        Command::Inbox { .. } => "inbox",
+                        Command::Explore { .. } => "explore",
                         Command::RemoveAccount(_) | Command::Accounts => "accounts",
                         Command::Select(_) | Command::Focus { .. } => "select",
                         Command::Members(_) => "members",
@@ -295,7 +299,11 @@ impl Desktop {
                     {
                         self.issue = None;
                     }
+                    let refresh = matches!(event, Update::Rooms(_) | Update::Spaces(_));
                     chat.receive(event, window, cx);
+                    if refresh {
+                        self.open_pending(window, cx);
+                    }
                 }
             }
         }
@@ -476,6 +484,7 @@ impl Render for Desktop {
 #[cfg(test)]
 fn sample_message() -> Line {
     Line {
+        can_pin: true,
         notices: vec![],
         receipts: vec![],
         revision: None,

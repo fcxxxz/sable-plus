@@ -1372,3 +1372,333 @@ fn room_activity_is_grouped_in_place_after_toggle(cx: &mut TestAppContext) {
         Ok(Command::RoomEvents(false))
     ));
 }
+
+fn inbox_request(
+    commands: &async_channel::Receiver<Command>,
+) -> (
+    sable_plus_native::inbox::Request,
+    sable_plus_native::inbox::Reply,
+) {
+    loop {
+        if let Command::Inbox { request, reply } =
+            commands.try_recv().expect("expected inbox request")
+        {
+            return (request, reply);
+        }
+    }
+}
+
+#[gpui::test]
+fn inbox_routes_notifications_and_confirms_invites_for_the_selected_room(cx: &mut TestAppContext) {
+    use sable_plus_native::inbox::{
+        Change, Entry, InboxFilter, Kind, Page, Request, Response, Tab,
+    };
+    let (_desktop, mut window, updates, commands) = workspace(cx);
+    let event = Entry {
+        room: ROOM.into(),
+        title: "通知".into(),
+        text: "新消息".into(),
+        stamp: 1,
+        kind: Kind::Event {
+            event: "$notice".into(),
+            read: false,
+        },
+    };
+    click(&mut window, "inbox");
+    let (load, reply) = inbox_request(&commands);
+    assert!(matches!(
+        load,
+        Request::Load {
+            tab: Tab::Notifications(InboxFilter::All),
+            ..
+        }
+    ));
+    assert!(
+        reply
+            .send(Ok(Response::Page(Page {
+                items: vec![event],
+                ..Default::default()
+            })))
+            .is_ok()
+    );
+    window.run_until_parked();
+    click(&mut window, "inbox-jump-0");
+    assert!(
+        matches!(commands.try_recv(),Ok(Command::Focus{room,event}) if room==ROOM && event=="$notice")
+    );
+    let invite = Entry {
+        room: "!invite:example.org".into(),
+        title: "新房间".into(),
+        text: "邀请".into(),
+        stamp: 0,
+        kind: Kind::Invite,
+    };
+    updates.try_send(Update::Invitations(vec![invite])).unwrap();
+    window.run_until_parked();
+    click(&mut window, "invitations");
+    click(&mut window, "decline-0");
+    click(&mut window, "cancel-inbox");
+    assert!(commands.is_empty());
+    click(&mut window, "accept-0");
+    click(&mut window, "confirm-inbox");
+    let (action, reply) = inbox_request(&commands);
+    assert!(
+        matches!(action,Request::Change(Change::Invite{room,accept:true}) if room=="!invite:example.org")
+    );
+    assert!(reply.send(Ok(Response::Updated)).is_ok());
+    window.run_until_parked();
+    click(&mut window, "knocks");
+    let (request, reply) = inbox_request(&commands);
+    assert!(matches!(
+        request,
+        Request::Load {
+            tab: Tab::Knocks,
+            ..
+        }
+    ));
+    let item = Entry {
+        room: ROOM.into(),
+        title: "申请".into(),
+        text: ID.into(),
+        stamp: 1,
+        kind: Kind::Knock {
+            user: ID.into(),
+            can_accept: true,
+            can_deny: true,
+        },
+    };
+    assert!(
+        reply
+            .send(Ok(Response::Page(Page {
+                items: vec![item],
+                ..Default::default()
+            })))
+            .is_ok()
+    );
+    window.run_until_parked();
+    click(&mut window, "decline-0");
+    click(&mut window, "confirm-inbox");
+    assert!(
+        matches!(inbox_request(&commands).0,Request::Change(Change::Knock{room,user,accept:false}) if room==ROOM && user==ID)
+    );
+}
+
+#[gpui::test]
+fn bookmarks_and_pins_check_the_current_event_before_explicit_changes(cx: &mut TestAppContext) {
+    use sable_plus_native::inbox::{Change, Request, Response};
+    let (desktop, mut window, updates, commands) = workspace(cx);
+    window.update(|w, cx| desktop.update(cx, |this, cx| this.select(ROOM, w, cx)));
+    updates
+        .try_send(Update::Timeline {
+            room: ROOM.into(),
+            lines: vec![super::sample_message()],
+            loading: false,
+            reached_start: true,
+        })
+        .unwrap();
+    window.run_until_parked();
+    for pin in [false, true] {
+        for value in [true, false] {
+            window.update(|w, cx| {
+                desktop.update(cx, |this, cx| {
+                    this.check_saved(ROOM.into(), "$edit".into(), pin, w, cx)
+                })
+            });
+            window.run_until_parked();
+            let (check, reply) = inbox_request(&commands);
+            assert!(
+                matches!(check,Request::Check{room,event,pin:p} if p==pin&&room==ROOM&&event=="$edit")
+            );
+            let change = if pin {
+                Change::Pin {
+                    room: ROOM.into(),
+                    event: "$edit".into(),
+                    value,
+                }
+            } else {
+                Change::Bookmark {
+                    room: ROOM.into(),
+                    event: "$edit".into(),
+                    value,
+                }
+            };
+            assert!(reply.send(Ok(Response::Confirm(change))).is_ok());
+            window.run_until_parked();
+            assert!(commands.is_empty());
+            click(&mut window, "confirm-inbox");
+            let (change, reply) = inbox_request(&commands);
+            match change {
+                Request::Change(Change::Pin {
+                    event, value: set, ..
+                }) => assert!(pin && event == "$edit" && set == value),
+                Request::Change(Change::Bookmark {
+                    event, value: set, ..
+                }) => assert!(!pin && event == "$edit" && set == value),
+                _ => panic!("unexpected action"),
+            }
+            assert!(reply.send(Ok(Response::Updated)).is_ok());
+            window.run_until_parked();
+        }
+    }
+}
+
+fn discovery_request(
+    commands: &async_channel::Receiver<Command>,
+) -> (
+    sable_plus_native::discovery::Request,
+    sable_plus_native::discovery::Reply,
+) {
+    loop {
+        if let Command::Explore { request, reply } =
+            commands.try_recv().expect("expected discovery request")
+        {
+            return (request, reply);
+        }
+    }
+}
+
+#[gpui::test]
+fn existing_matrix_link_opens_the_event_without_joining(cx: &mut TestAppContext) {
+    let (_desktop, mut window, _updates, commands) = workspace(cx);
+    click(&mut window, "explore");
+    window.simulate_input("https://matrix.to/#/!test:example.org/$notice");
+    click(&mut window, "find-submit");
+    assert!(
+        matches!(commands.try_recv(),Ok(Command::Focus{room,event}) if room==ROOM && event=="$notice")
+    );
+    assert!(!window.update(|w, cx| w.has_active_dialog(cx)));
+    assert!(commands.is_empty());
+}
+
+#[gpui::test]
+fn join_operation_waits_for_confirmation_and_room_sync(cx: &mut TestAppContext) {
+    use sable_plus_native::discovery::{Address, Preview, Request, Response};
+    let (desktop, mut window, updates, commands) = workspace(cx);
+    let other = "!other:example.org";
+    click(&mut window, "explore");
+    window.simulate_input(other);
+    window.simulate_keystrokes("enter");
+    let (lookup, reply) = discovery_request(&commands);
+    let Request::Preview(address) = lookup else {
+        panic!("expected preview")
+    };
+    assert_eq!(address, Address::parse(other).unwrap());
+    assert!(
+        reply
+            .send(Ok(Response::Preview(Box::new(Preview {
+                id: other.into(),
+                target: address,
+                title: "公开房间".into(),
+                description: String::new(),
+                joined: false,
+                can_join: true,
+                can_knock: false,
+                knocked: false,
+                banned: false,
+                invited: false
+            }))))
+            .is_ok()
+    );
+    window.run_until_parked();
+    assert!(commands.is_empty());
+    click(&mut window, "join-room");
+    let (enter, reply) = discovery_request(&commands);
+    assert!(matches!(enter, Request::Enter { knock: false, .. }));
+    assert!(reply.send(Ok(Response::Open(other.into(), None))).is_ok());
+    window.run_until_parked();
+    assert!(commands.is_empty());
+    let mut rooms = window.update(|_, cx| {
+        let Screen::Chat(chat) = &desktop.read(cx).screen else {
+            panic!("expected chat")
+        };
+        assert!(chat.pending_join.is_some());
+        chat.rooms.clone()
+    });
+    rooms.push(Room {
+        id: other.into(),
+        ..rooms[0].clone()
+    });
+    updates.try_send(Update::Rooms(rooms)).unwrap();
+    window.run_until_parked();
+    assert!(matches!(commands.try_recv(),Ok(Command::Select(id)) if id==other));
+}
+
+#[gpui::test]
+fn create_space_and_private_room_set_distinct_options(cx: &mut TestAppContext) {
+    use sable_plus_native::discovery::{Request, Response, Space};
+    let (desktop, mut window, updates, commands) = workspace(cx);
+    click(&mut window, "explore");
+    click(&mut window, "new-room");
+    window.simulate_input("team");
+    click(&mut window, "create-space");
+    click(&mut window, "create-submit");
+    let (create, reply) = discovery_request(&commands);
+    assert!(
+        matches!(create,Request::Create(form) if form.space && form.name=="team" && !form.public)
+    );
+    assert!(
+        reply
+            .send(Ok(Response::Open("!space:example.org".into(), None)))
+            .is_ok()
+    );
+    window.run_until_parked();
+    updates
+        .try_send(Update::Spaces(vec![Space {
+            id: "!space:example.org".into(),
+            name: "team".into(),
+            children: vec![ROOM.into()],
+            manage: true,
+        }]))
+        .unwrap();
+    window.run_until_parked();
+    window.update(|_, cx| {
+        let Screen::Chat(chat) = &desktop.read(cx).screen else {
+            panic!("expected chat")
+        };
+        assert_eq!(chat.space.as_deref(), Some("!space:example.org"));
+    });
+    click(&mut window, "explore");
+    click(&mut window, "new-room");
+    window.simulate_input("chat");
+    click(&mut window, "create-submit");
+    let (create, _) = discovery_request(&commands);
+    assert!(
+        matches!(create,Request::Create(form) if !form.space && form.encrypted && form.name=="chat" && form.parent.as_deref()==Some("!space:example.org"))
+    );
+}
+
+#[gpui::test]
+fn copy_text_and_event_link_stay_in_the_virtual_clipboard(cx: &mut TestAppContext) {
+    use super::menu::{MessageMenu, Operation};
+    let (desktop, mut window, updates, _commands) = workspace(cx);
+    window.update(|w, cx| desktop.update(cx, |this, cx| this.select(ROOM, w, cx)));
+    let mut line = super::sample_message();
+    let url = "https://matrix.to/#/!test:example.org/$edit";
+    line.link = Some(url.into());
+    let expected = line.body.clone();
+    updates
+        .try_send(Update::Timeline {
+            room: ROOM.into(),
+            lines: vec![line],
+            loading: false,
+            reached_start: true,
+        })
+        .unwrap();
+    window.run_until_parked();
+    for (action, text) in [(Operation::Copy, expected.as_str()), (Operation::Link, url)] {
+        window.update(|w, cx| {
+            desktop.update(cx, |this, cx| {
+                let Screen::Chat(chat) = &this.screen else {
+                    panic!("expected chat")
+                };
+                let room = chat.selected.as_ref().unwrap();
+                let target = MessageMenu::new(&room.lines[0], chat, room, cx);
+                this.perform(&target, action, w, cx);
+            })
+        });
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some(text)
+        );
+    }
+}

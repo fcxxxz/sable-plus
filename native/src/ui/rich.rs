@@ -174,7 +174,13 @@ impl Target {
                         cx,
                     );
                 }
-                (Action::Link(url), _) => links::confirm(url, w, cx),
+                (Action::Link(url), _) => {
+                    if let Ok(target) = sable_plus_native::discovery::Address::parse(url.as_str()) {
+                        desktop.explore(Some(target), w, cx);
+                    } else {
+                        links::confirm(url, w, cx);
+                    }
+                }
                 (
                     Action::Image,
                     Block::Image {
@@ -414,7 +420,11 @@ impl Renderer<'_> {
         let destination = link.and_then(links::destination);
         let action = match (link, destination) {
             (_, Some(url)) => Some((
-                format!("打开链接\n{}", url.origin().ascii_serialization()),
+                if url.scheme() == "matrix" {
+                    "查看 Matrix 链接".into()
+                } else {
+                    format!("打开链接\n{}", url.origin().ascii_serialization())
+                },
                 Action::Link(url),
             )),
             (None, None) if self.media && valid_image(source) => {

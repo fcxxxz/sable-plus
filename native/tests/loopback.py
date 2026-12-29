@@ -55,8 +55,14 @@ def synapse(work):
             "port": port, "type": "http", "tls": False, "bind_addresses": [HOST],
             "resources": [{"names": ["client"]}],
         }],
+        # Fixture creation and interactive tests exercise several rooms and
+        # membership changes in a burst on this private, disposable listener.
+        "rc_message": {"per_second": 10, "burst_count": 50},
+        "rc_room_creation": {"per_second": 5, "burst_count": 25},
+        "rc_joins": {"local": {"per_second": 5, "burst_count": 25}},
         "federation_domain_whitelist": [],
         "trusted_key_servers": [],
+        "room_list_publication_rules": [{"user_id": "@alice:*", "action": "allow"}],
         "report_stats": False,
         "enable_registration": True,
         "enable_registration_without_verification": True,
@@ -203,6 +209,19 @@ def isolated_case(phases, proof, verify_room=False):
                                cwd=NATIVE, env=env, check=True, timeout=420)
             if not (work / proof).is_file():
                 raise RuntimeError("Missing result for " + phases[-1])
+            if proof == "inbox-verified":
+                token = request(port, "v3/login", {
+                    "type": "m.login.password", "identifier": {"type": "m.id.user", "user": "alice"},
+                    "password": json.loads((work / "passwords.json").read_text())["alice"],
+                })["access_token"]
+                public, parent, child = [quote((work / name).read_text(), safe="")
+                                         for name in ("public-room", "parent-space", "subspace")]
+                creation = request(port, f"v3/rooms/{public}/state/m.room.create", token=token)
+                if creation.get("m.federate") is not False or creation.get("room_version") != "10":
+                    raise RuntimeError("Unexpected room federation or version")
+                edge = request(port, f"v3/rooms/{parent}/state/m.space.child/{child}", token=token)
+                if not edge.get("via"):
+                    raise RuntimeError("Missing child space")
             if verify_room:
                 token = request(port, "v3/login", {
                     "type": "m.login.password", "identifier": {"type": "m.id.user", "user": "bob"},
@@ -257,6 +276,7 @@ def main():
     test_recovery()
     test_verification()
     test_room_settings()
+    isolated_case(("invitations_and_requests",), "inbox-verified")
 
 
 if __name__ == "__main__":

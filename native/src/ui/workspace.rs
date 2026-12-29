@@ -13,7 +13,11 @@ pub(super) struct Workspace {
     pub user: String,
     status: String,
     pub rooms: Vec<Room>,
+    pub spaces: Vec<sable_plus_native::discovery::Space>,
+    pub space: Option<String>,
+    pub pending_join: Option<(String, Option<String>)>,
     pub history: History,
+    pub inbox: inbox::Inbox,
     pub drawer: drawer::Drawer,
     pub members: members::Members,
     pub verifications: Vec<Entity<verification::Flow>>,
@@ -72,7 +76,11 @@ impl Workspace {
             server,
             status: "正在同步…".into(),
             rooms: vec![],
+            spaces: vec![],
+            space: None,
+            pending_join: None,
             history: History::new(window, cx),
+            inbox: Default::default(),
             drawer: drawer::Drawer::default(),
             members: members::Members::new(window, cx),
             verifications: Vec::new(),
@@ -94,12 +102,18 @@ impl Workspace {
         }
     }
 
-    fn filter(&mut self, cx: &App) {
+    pub(super) fn filter(&mut self, cx: &App) {
+        let space = self
+            .spaces
+            .iter()
+            .find(|s| self.space.as_ref() == Some(&s.id));
+        let children = space.map(|s| s.children.iter().collect::<std::collections::HashSet<_>>());
         let query = self.search.read(cx).value().trim().to_lowercase();
         self.visible = self
             .rooms
             .iter()
             .enumerate()
+            .filter(|(_, room)| children.as_ref().is_none_or(|s| s.contains(&room.id)))
             .filter(|(_, room)| {
                 query.is_empty()
                     || room.name.to_lowercase().contains(&query)
@@ -116,6 +130,7 @@ impl Workspace {
     pub fn busy(&self) -> bool {
         self.stopped
             || self.signing_out
+            || self.inbox.changing
             || self.checking_logout
             || self.sending.is_some()
             || self.uploading.is_some()
@@ -151,6 +166,15 @@ impl Workspace {
     pub fn receive(&mut self, event: Update, window: &mut Window, cx: &mut Context<Desktop>) {
         match event {
             Update::Status(status) => self.status = status,
+            Update::Spaces(spaces) => {
+                if !spaces.iter().any(|s| self.space.as_ref() == Some(&s.id)) {
+                    self.space = None;
+                }
+                self.spaces = spaces;
+                self.filter(cx);
+            }
+            Update::InboxChanged => self.inbox.changed = true,
+            Update::Invitations(items) => self.inbox.invites = items,
             Update::Locked(locked) => self.locked = locked,
             Update::Rooms(rooms) => {
                 if self.selected.is_some() && !rooms.iter().any(|r| self.active(&r.id)) {
@@ -415,6 +439,13 @@ impl Workspace {
                         ))
                     })
                     .child(div().flex_1())
+                    .child(
+                        tool("explore", "plus", "查找或创建会话")
+                            .debug_selector(|| "explore".into())
+                            .disabled(self.busy() || self.locked)
+                            .on_click(cx.listener(|this, _, w, cx| this.explore(None, w, cx))),
+                    )
+                    .child(self.inbox.button(cx))
                     .when(self.selected.is_none(), |s| {
                         s.child(
                             history::open_button("search-all", cx)
@@ -427,6 +458,22 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, w, cx| this.retry(w, cx))),
                     ),
             )
+            .children(self.space_button(cx))
+            .when(self.pending_join.is_some(), |s| {
+                s.child(
+                    row()
+                        .gap_1()
+                        .child(label("等待同步新会话…", 13., t.muted_foreground).flex_1())
+                        .child(tool("stop-wait", "close", "取消自动打开").small().on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Screen::Chat(chat) = &mut this.screen {
+                                    chat.pending_join = None;
+                                    cx.notify();
+                                }
+                            }),
+                        )),
+                )
+            })
             .child(search);
         let identity = format!("{}\n{}", self.user, self.server);
         let footer = row()
@@ -586,6 +633,7 @@ impl Workspace {
         }
         if let Some(active) = self.drawer.active {
             let panel = match active {
+                Panel::Inbox => self.inbox.render(self, cx),
                 Panel::History => self.history.render(self, cx),
                 Panel::Members => self.members.render(self, cx),
             };
@@ -651,6 +699,7 @@ impl Desktop {
             return;
         }
         chat.show_list = false;
+        chat.pending_join = None;
         if chat
             .drawer
             .split_width(window.viewport_size().width)
@@ -660,6 +709,9 @@ impl Desktop {
         }
         if !chat.active(id) {
             chat.history.changed_room();
+            if chat.drawer.active == Some(Panel::Inbox) && chat.inbox.pins() {
+                chat.drawer.hide();
+            }
             if chat.drawer.active == Some(Panel::Members) {
                 chat.drawer.hide();
             }

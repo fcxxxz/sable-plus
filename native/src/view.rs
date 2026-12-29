@@ -34,6 +34,7 @@ pub struct Reaction {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
+    pub can_pin: bool,
     pub notices: Vec<(u64, String)>,
     pub receipts: Vec<(String, Option<u64>)>,
     pub revision: Option<String>,
@@ -276,6 +277,7 @@ pub(crate) fn line(
         && matches!(item.content, Content::Message { .. })
         && permissions.is_some_and(|power| power.can_post);
     Some(Line {
+        can_pin: remote && permissions.is_some_and(|p| p.can_pin),
         notices,
         receipts: item
             .read_by
