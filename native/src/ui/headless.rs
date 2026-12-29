@@ -7,6 +7,24 @@ use sable_plus_native::{bridge::Member, preferences::Preferences};
 const ROOM: &str = "!test:example.org";
 const ID: &str = "@pylon_test:example.org";
 
+fn session(name: &str, commands: async_channel::Sender<Command>) -> Update {
+    let accounts: Vec<_> = ["me", "other"]
+        .into_iter()
+        .map(|u| sable_core::protocol::SessionInfo {
+            account_id: u.into(),
+            user_id: sable_core::ruma::UserId::parse(format!("@{u}:example.org")).unwrap(),
+            device_id: format!("device-{u}"),
+            homeserver: "https://example.org".into(),
+            needs_reauth: false,
+        })
+        .collect();
+    Update::Session {
+        current: accounts.iter().find(|a| a.account_id == name).cloned(),
+        accounts,
+        commands,
+    }
+}
+
 fn workspace(
     cx: &mut TestAppContext,
 ) -> (
@@ -21,6 +39,7 @@ fn workspace(
         gpui_component::init(cx);
         cx.bind_keys(crate::shortcuts());
     });
+    let active_queue = send.clone();
     let mut view = None;
     let window = cx.add_window(|w, cx| {
         let desktop = cx.new(|cx| Desktop::new(send, receive, w, cx));
@@ -29,12 +48,7 @@ fn workspace(
     });
     let window = VisualTestContext::from_window(window.into(), cx);
     window.simulate_resize(size(px(1140.), px(760.)));
-    updates
-        .try_send(Update::SignedIn {
-            user: "@me:example.org".into(),
-            server: "https://example.org".into(),
-        })
-        .unwrap();
+    updates.try_send(session("me", active_queue)).unwrap();
     updates
         .try_send(Update::Rooms(vec![Room {
             id: ROOM.into(),
@@ -52,10 +66,20 @@ fn workspace(
 }
 
 fn click(window: &mut VisualTestContext, selector: &'static str) {
+    let had_dialog = window.update(|w, cx| w.has_active_dialog(cx));
     let area = window
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing control {selector}"));
     window.simulate_click(area.center(), Modifiers::none());
+    if (!had_dialog || matches!(selector, "security" | "review-security"))
+        && window.update(|w, cx| w.has_active_dialog(cx))
+    {
+        // gpui-component slides a dialog 30 px over 250 ms using std::time::Instant.
+        // Advancing the test executor's virtual clock cannot finish that animation.
+        std::thread::sleep(std::time::Duration::from_millis(255));
+        window.update(|w, _| w.refresh());
+        window.run_until_parked();
+    }
 }
 
 #[gpui::test]
@@ -295,7 +319,14 @@ fn protected_image_only_queues_a_viewer_request_after_reveal(cx: &mut TestAppCon
 #[gpui::test]
 fn login_keeps_manual_server_and_drops_rejected_password(cx: &mut TestAppContext) {
     let (desktop, mut window, updates, commands) = workspace(cx);
-    updates.try_send(Update::SignedOut).unwrap();
+    let tx = window.update(|_, cx| desktop.read(cx).tx.clone());
+    updates
+        .try_send(Update::Session {
+            current: None,
+            accounts: vec![],
+            commands: tx,
+        })
+        .unwrap();
     window.run_until_parked();
     // Re-enter the full ID for a different domain. No real credentials or HTTP.
     window.simulate_input("@user:elsewhere.example");
@@ -427,4 +458,378 @@ fn forwarding_confirmation_is_revoked_when_the_preview_changes(cx: &mut TestAppC
     click(&mut window, "cancel-forward");
     assert!(commands.is_empty());
     assert!(!window.update(|w, cx| w.has_active_dialog(cx)));
+}
+
+#[gpui::test]
+fn shared_room_drafts_and_command_queues_follow_the_account(cx: &mut TestAppContext) {
+    let (desktop, mut window, updates, first_commands) = workspace(cx);
+    let rooms = window.update(|_, cx| {
+        let Screen::Chat(chat) = &desktop.read(cx).screen else {
+            panic!("expected chat")
+        };
+        chat.rooms.clone()
+    });
+    let open = |window: &mut VisualTestContext, expected: &str| {
+        window.update(|w, cx| desktop.update(cx, |this, cx| this.select(ROOM, w, cx)));
+        updates
+            .try_send(Update::Timeline {
+                room: ROOM.into(),
+                lines: vec![super::sample_message()],
+                loading: false,
+                reached_start: true,
+            })
+            .unwrap();
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let Screen::Chat(chat) = &desktop.read(cx).screen else {
+                panic!("expected chat")
+            };
+            assert_eq!(
+                chat.selected
+                    .as_ref()
+                    .unwrap()
+                    .compose
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                expected
+            );
+        });
+    };
+    open(&mut window, "");
+    window.simulate_input("privatefirst");
+    click(&mut window, "accounts");
+    click(&mut window, "switch-other");
+    assert!(
+        std::iter::from_fn(|| first_commands.try_recv().ok())
+            .any(|c| matches!(c,Command::SwitchAccount(id) if id=="other"))
+    );
+    let (other, other_commands) = async_channel::bounded(32);
+    updates.try_send(session("other", other)).unwrap();
+    updates.try_send(Update::Rooms(rooms.clone())).unwrap();
+    window.run_until_parked();
+    assert!(first_commands.is_closed());
+    open(&mut window, "");
+    window.simulate_input("privatesecond");
+    click(&mut window, "accounts");
+    click(&mut window, "switch-me");
+    assert!(
+        std::iter::from_fn(|| other_commands.try_recv().ok())
+            .any(|c| matches!(c,Command::SwitchAccount(id) if id=="me"))
+    );
+    let (first_again, first_inbox) = async_channel::bounded(32);
+    updates.try_send(session("me", first_again)).unwrap();
+    updates.try_send(Update::Rooms(rooms)).unwrap();
+    window.run_until_parked();
+    open(&mut window, "privatefirst");
+    window.simulate_keystrokes("enter");
+    assert!(
+        std::iter::from_fn(|| first_inbox.try_recv().ok())
+            .any(|cmd| matches!(cmd,Command::Send{body,..} if body=="privatefirst"))
+    );
+    assert!(other_commands.is_closed() && other_commands.is_empty());
+}
+
+#[gpui::test]
+fn adding_a_second_login_can_be_cancelled_after_rejection(cx: &mut TestAppContext) {
+    let (desktop, mut window, updates, commands) = workspace(cx);
+    click(&mut window, "accounts");
+    click(&mut window, "add-account");
+    window.simulate_input("other.example");
+    window.simulate_keystrokes("enter");
+    window.simulate_input("other");
+    window.simulate_keystrokes("enter");
+    window.simulate_input("disposable");
+    window.simulate_keystrokes("enter");
+    assert!(std::iter::from_fn(||commands.try_recv().ok()).any(|cmd|matches!(cmd,Command::Login{server,user,..} if server=="other.example" && user=="other")));
+    updates
+        .try_send(Update::Failed {
+            action: "login",
+            message: "denied".into(),
+        })
+        .unwrap();
+    window.run_until_parked();
+    click(&mut window, "cancel-add");
+    window.update(|_, cx| {
+        let this = desktop.read(cx);
+        assert!(this.directory.adding.is_none());
+        let Screen::Chat(chat) = &this.screen else {
+            panic!("lost first account")
+        };
+        assert_eq!(chat.user, "@me:example.org");
+        assert_eq!(chat.rooms[0].id, ROOM);
+    });
+}
+
+fn security_request(
+    commands: &async_channel::Receiver<Command>,
+) -> (
+    sable_plus_native::security::Request,
+    sable_plus_native::security::Reply,
+) {
+    loop {
+        if let Command::Security {
+            account,
+            request,
+            reply,
+        } = commands.try_recv().expect("expected security request")
+        {
+            assert_eq!(account, "me");
+            return (request, reply);
+        }
+    }
+}
+
+fn overview() -> sable_plus_native::security::Response {
+    use sable_core::protocol::{
+        DeviceView, EncryptionStatusView, KeyBackupStatusView, RecoveryStateView,
+        VerificationStateView,
+    };
+    use sable_plus_native::security::{Overview, Response};
+    let devices = ["here", "there", "third"]
+        .into_iter()
+        .map(|id| DeviceView {
+            device_id: id.into(),
+            display_name: Some(id.into()),
+            is_verified: false,
+            cross_signed: false,
+            has_keys: true,
+            is_own: id == "here",
+            last_seen_ts: None,
+            last_seen_ip: None,
+        })
+        .collect();
+    Response::Overview(Box::new(Overview {
+        encryption: EncryptionStatusView {
+            verification: VerificationStateView::Unverified,
+            recovery: RecoveryStateView::Disabled,
+            cross_signing_ready: false,
+            signing_keys: Default::default(),
+            backup_unlocked: false,
+            recovery_passphrase: false,
+            account_data_key: false,
+        },
+        backup: Ok(KeyBackupStatusView {
+            local_keys: 1,
+            backed_up_keys: 0,
+            cloud_keys: Some(0),
+            can_restore: false,
+            download: None,
+        }),
+        devices,
+    }))
+}
+
+#[gpui::test]
+fn sign_out_waits_for_confirmation_and_offers_device_review(cx: &mut TestAppContext) {
+    use sable_plus_native::security::{Request, Response};
+    let (_desktop, mut window, _updates, commands) = workspace(cx);
+    click(&mut window, "logout");
+    let (request, reply) = security_request(&commands);
+    assert!(matches!(request, Request::CheckLogout));
+    assert!(reply.send(Ok(Response::LogoutRisk(Some("未验证")))).is_ok());
+    window.run_until_parked();
+    click(&mut window, "cancel-logout");
+    assert!(commands.is_empty());
+    click(&mut window, "logout");
+    let (_, reply) = security_request(&commands);
+    assert!(reply.send(Err("offline".into())).is_ok());
+    window.run_until_parked();
+    click(&mut window, "review-security");
+    let (request, reply) = security_request(&commands);
+    assert!(matches!(request, Request::Overview));
+    assert!(reply.send(Ok(overview())).is_ok());
+    window.run_until_parked();
+    assert!(window.debug_bounds("security-panel").is_some());
+    window.simulate_keystrokes("escape");
+    assert!(commands.is_empty());
+    click(&mut window, "logout");
+    let (_, reply) = security_request(&commands);
+    assert!(reply.send(Ok(Response::LogoutRisk(Some("未备份")))).is_ok());
+    window.run_until_parked();
+    click(&mut window, "confirm-logout");
+    assert!(matches!(commands.try_recv(), Ok(Command::Logout)));
+    assert!(commands.is_empty());
+}
+
+#[gpui::test]
+fn recovery_key_requires_explicit_reveal_and_acknowledgement(cx: &mut TestAppContext) {
+    use sable_plus_native::security::{Request, Response};
+    let (_desktop, mut window, _updates, commands) = workspace(cx);
+    click(&mut window, "desktop-settings");
+    click(&mut window, "security");
+    let (_, reply) = security_request(&commands);
+    assert!(reply.send(Ok(overview())).is_ok());
+    window.run_until_parked();
+    click(&mut window, "enable-recovery");
+    assert!(commands.is_empty());
+    click(&mut window, "security-apply");
+    let (request, reply) = security_request(&commands);
+    assert!(matches!(request, Request::Enable));
+    assert!(
+        reply
+            .send(Ok(Response::RecoveryKey("test placeholder only".into())))
+            .is_ok()
+    );
+    window.run_until_parked();
+    window.simulate_keystrokes("escape");
+    assert!(window.update(|w, cx| w.has_active_dialog(cx)));
+    click(&mut window, "done-key");
+    assert!(commands.is_empty() && cx.read_from_clipboard().is_none());
+    click(&mut window, "reveal-key");
+    click(&mut window, "saved-key");
+    click(&mut window, "done-key");
+    assert!(matches!(security_request(&commands).0, Request::Overview));
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn device_revocation_excludes_self_and_retries_only_unfinished_devices(cx: &mut TestAppContext) {
+    use sable_plus_native::security::{Request, Response};
+    let (_desktop, mut window, _updates, commands) = workspace(cx);
+    click(&mut window, "desktop-settings");
+    click(&mut window, "security");
+    let (_, reply) = security_request(&commands);
+    assert!(reply.send(Ok(overview())).is_ok());
+    window.run_until_parked();
+    assert!(window.debug_bounds("pick-device-0").is_none());
+    click(&mut window, "pick-device-1");
+    let viewport = window.debug_bounds("security-panel").unwrap();
+    let device = window.debug_bounds("pick-device-2").unwrap();
+    assert!(
+        viewport.contains(&device.center()),
+        "device={device:?} panel={viewport:?}"
+    );
+    click(&mut window, "pick-device-2");
+    click(&mut window, "remove-devices");
+    assert!(commands.is_empty());
+    click(&mut window, "security-apply");
+    let (request, reply) = security_request(&commands);
+    let Request::Revoke {
+        devices,
+        password: None,
+    } = request
+    else {
+        panic!("unexpected security request")
+    };
+    assert_eq!(devices, ["there", "third"]);
+    assert!(
+        reply
+            .send(Ok(Response::Revoke {
+                remaining: vec!["third".into()],
+                challenge: true,
+                account_page: None,
+                error: None
+            }))
+            .is_ok()
+    );
+    window.run_until_parked();
+    window.simulate_input("disposable");
+    click(&mut window, "security-apply");
+    let (request, _) = security_request(&commands);
+    assert!(
+        matches!(request,Request::Revoke{devices,password:Some(p)} if devices==["third"] && p=="disposable")
+    );
+}
+
+#[gpui::test]
+fn key_export_prompts_are_virtual_and_scope_follows_selected_room(cx: &mut TestAppContext) {
+    use sable_plus_native::security::{Request, Response};
+    let (desktop, mut window, _updates, commands) = workspace(cx);
+    window.update(|w, cx| desktop.update(cx, |this, cx| this.select(ROOM, w, cx)));
+    window.run_until_parked();
+    click(&mut window, "desktop-settings");
+    click(&mut window, "security");
+    let (_, reply) = security_request(&commands);
+    assert!(reply.send(Ok(overview())).is_ok());
+    window.run_until_parked();
+    click(&mut window, "export-room");
+    cx.simulate_new_path_selection(|_| None);
+    window.run_until_parked();
+    assert!(commands.is_empty());
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("keys.txt");
+    for (button, scope) in [("export-room", Some(ROOM)), ("export-all", None)] {
+        click(&mut window, button);
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        window.run_until_parked();
+        window.simulate_input("secret");
+        window.simulate_keystrokes("tab");
+        window.simulate_input("secre");
+        click(&mut window, "file-apply");
+        assert!(commands.is_empty());
+        window.simulate_keystrokes("t");
+        click(&mut window, "file-apply");
+        let (request, reply) = security_request(&commands);
+        assert!(
+            matches!(request,Request::Export{room,file,passphrase} if room.as_deref()==scope && file==target && passphrase=="secret")
+        );
+        assert!(reply.send(Ok(Response::Exported)).is_ok());
+        window.run_until_parked();
+        let (_, reload) = security_request(&commands);
+        assert!(reload.send(Ok(overview())).is_ok());
+        window.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn rejected_recovery_input_is_discarded_and_download_progress_is_scoped(cx: &mut TestAppContext) {
+    use sable_core::protocol::{KeyBackupDownloadState, KeyBackupDownloadView};
+    use sable_plus_native::security::{Request, Response};
+    let (_desktop, mut window, updates, commands) = workspace(cx);
+    click(&mut window, "desktop-settings");
+    click(&mut window, "security");
+    let (_, reply) = security_request(&commands);
+    assert!(reply.send(Ok(overview())).is_ok());
+    window.run_until_parked();
+    click(&mut window, "unlock");
+    window.simulate_input("incorrect");
+    click(&mut window, "security-apply");
+    let (request, reply) = security_request(&commands);
+    assert!(matches!(request,Request::Recover(v) if v=="incorrect"));
+    assert!(reply.send(Err("denied".into())).is_ok());
+    window.run_until_parked();
+    window.simulate_input("correct");
+    click(&mut window, "security-apply");
+    let (request, reply) = security_request(&commands);
+    assert!(matches!(request,Request::Recover(v) if v=="correct"));
+    assert!(reply.send(Ok(Response::Recovered)).is_ok());
+    window.run_until_parked();
+    let (_, reply) = security_request(&commands);
+    let Response::Overview(mut unlocked) = overview() else {
+        unreachable!()
+    };
+    unlocked.backup.as_mut().unwrap().can_restore = true;
+    assert!(reply.send(Ok(Response::Overview(unlocked))).is_ok());
+    window.run_until_parked();
+    click(&mut window, "download-keys");
+    let (request, reply) = security_request(&commands);
+    assert!(matches!(request, Request::Download));
+    let mut progress = KeyBackupDownloadView {
+        account_id: "other".into(),
+        request_id: "one".into(),
+        state: KeyBackupDownloadState::Importing,
+        total: Some(5),
+        processed: 2,
+        imported: 2,
+        failed: 0,
+    };
+    updates
+        .try_send(Update::BackupProgress(progress.clone()))
+        .unwrap();
+    window.run_until_parked();
+    assert!(window.debug_bounds("backup-progress").is_none());
+    progress.account_id = "me".into();
+    updates
+        .try_send(Update::BackupProgress(progress.clone()))
+        .unwrap();
+    window.run_until_parked();
+    assert!(window.debug_bounds("backup-progress").is_some());
+    progress.processed = 5;
+    progress.imported = 4;
+    progress.failed = 1;
+    progress.state = KeyBackupDownloadState::Complete;
+    assert!(reply.send(Ok(Response::Download(progress))).is_ok());
+    window.run_until_parked();
+    assert!(window.debug_bounds("backup-partial").is_some());
 }

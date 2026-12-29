@@ -541,3 +541,377 @@ async fn encrypted_restore() -> Result<()> {
     )?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a fresh disposable Synapse via tests/loopback.py"]
+async fn accounts_start() -> Result<()> {
+    let fixture = Fixture::open()?;
+    let (client, alice) = fixture.login("alice").await?;
+    let passwords: Value =
+        serde_json::from_slice(&fs::read(fixture.directory.join("passwords.json"))?)?;
+    let host = format!("http://{}", fixture.host);
+    let bob = client
+        .login(&host, "bob", passwords["bob"].as_str().unwrap().into())
+        .await?;
+    ensure!(alice.account_id != bob.account_id && alice.device_id != bob.device_id);
+    ensure!(client.accounts().await?.len() == 2);
+    ensure!(client.remove_account(&bob.account_id).await.is_err());
+    ensure!(
+        client
+            .login(&host, "bob", passwords["bob"].as_str().unwrap().into())
+            .await
+            .is_err()
+    );
+    ensure!(client.switch_account(&alice.account_id).await?.device_id == alice.device_id);
+    ensure!(client.switch_account(&bob.account_id).await?.device_id == bob.device_id);
+    ensure!(client.switch_account("missing").await.is_err());
+    ensure!(client.restore().await?.unwrap().device_id == bob.device_id);
+    fs::write(
+        fixture.directory.join("account-ids"),
+        serde_json::to_vec(&json!({
+            "alice":alice.account_id,"bob":bob.account_id,"alice_device":alice.device_id,"bob_device":bob.device_id
+        }))?,
+    )?;
+    client.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires accounts_start and tests/loopback.py"]
+async fn accounts_restore() -> Result<()> {
+    let fixture = Fixture::open()?;
+    let ids: Value = serde_json::from_slice(&fs::read(fixture.directory.join("account-ids"))?)?;
+    let mut primary = Client::open(&fixture.directory.join("alice"))?;
+    let bob = primary.restore().await?.context("restore Bob")?;
+    ensure!(bob.account_id == ids["bob"] && bob.device_id == ids["bob_device"]);
+    ensure!(primary.accounts().await?.len() == 2);
+    timeout(WAIT, fixture.subscribe(&mut primary)).await??;
+    let (other, third) = fixture.login("bob").await?;
+    ensure!(third.device_id != bob.device_id);
+    let passwords: Value =
+        serde_json::from_slice(&fs::read(fixture.directory.join("passwords.json"))?)?;
+    let password = passwords["bob"].as_str().unwrap();
+    use sable_plus_native::security::{Request, Response, execute};
+    let own = third.device_id.clone();
+    execute(
+        &other.core,
+        Request::Rename {
+            device: own.clone(),
+            name: "备用设备".into(),
+        },
+    )
+    .await?;
+    let Response::Overview(status) = execute(&other.core, Request::Overview).await? else {
+        anyhow::bail!("missing overview")
+    };
+    ensure!(
+        status
+            .devices
+            .iter()
+            .any(|d| d.is_own && d.display_name.as_deref() == Some("备用设备"))
+    );
+    ensure!(
+        execute(
+            &other.core,
+            Request::Revoke {
+                devices: vec![bob.device_id.clone(), own],
+                password: None
+            }
+        )
+        .await
+        .is_err()
+    );
+    let revoke = |password| Request::Revoke {
+        devices: vec![bob.device_id.clone()],
+        password,
+    };
+    let mut result = execute(&other.core, revoke(None)).await?;
+    if matches!(
+        result,
+        Response::Revoke {
+            challenge: true,
+            ..
+        }
+    ) {
+        result = execute(&other.core, revoke(Some(password.into()))).await?;
+    }
+    ensure!(
+        matches!(result,Response::Revoke{remaining,error:None,..} if remaining.is_empty()),
+        "revocation failed"
+    );
+    timeout(WAIT, async {
+        loop {
+            if primary
+                .accounts()
+                .await?
+                .iter()
+                .any(|a| a.account_id == bob.account_id && a.needs_reauth)
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .context("revocation was not observed")??;
+    let alice = primary
+        .switch_account(ids["alice"].as_str().unwrap())
+        .await?;
+    ensure!(alice.device_id == ids["alice_device"]);
+    ensure!(primary.switch_account(&bob.account_id).await.is_err());
+    let host = format!("http://{}", fixture.host);
+    let restored = primary
+        .login(&host, bob.user_id.as_str(), password.into())
+        .await?;
+    ensure!(
+        restored.user_id == bob.user_id
+            && !restored.needs_reauth
+            && restored.device_id != bob.device_id
+    );
+    ensure!(primary.accounts().await?.len() == 2);
+    timeout(WAIT, async {
+        loop {
+            let rows = primary
+                .core
+                .run(sable_core::api::session::ListAccountsParams {})
+                .await
+                .map_err(|e| anyhow!("account list: {:?}", e.code))?;
+            if rows.len() == 2 && rows.iter().all(|r| !r.needs_reauth) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("previous sign-in was not retired")??;
+    primary.remove_account(&alice.account_id).await?;
+    ensure!(primary.accounts().await?.len() == 1);
+    ensure!(primary.restore().await?.unwrap().device_id == restored.device_id);
+    primary.logout().await?;
+    ensure!(primary.accounts().await?.is_empty());
+    other.shutdown().await;
+    primary.shutdown().await;
+    fs::write(fixture.directory.join("account-verified"), b"ok")?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires test_recovery in tests/loopback.py"]
+async fn recover_history() -> Result<()> {
+    use sable_plus_native::security::{Request, Response, execute};
+    let fixture = Fixture::open()?;
+    let (mut alice, first) = fixture.login("alice").await?;
+    let (mut timeline, _) = timeout(WAIT, fixture.subscribe(&mut alice)).await??;
+    let Response::RecoveryKey(key) = execute(&alice.core, Request::Enable)
+        .await
+        .context("enable recovery")?
+    else {
+        anyhow::bail!("missing recovery key")
+    };
+    ensure!(!key.is_empty());
+    alice.send(&fixture.room, TEXT.into()).await?;
+    let event = wait_for(
+        &mut alice,
+        &mut timeline,
+        "synced encrypted test message",
+        |line| {
+            line.is_own
+                && line.event_id.is_some()
+                && line.send_state.is_none()
+                && matches!(&line.content,Content::Message{body,..} if body==TEXT)
+        },
+    )
+    .await?
+    .event_id
+    .context("event ID")?;
+    let mut second = alice.subscribe(&fixture.safe).await?;
+    alice.send(&fixture.safe, "另一房间".into()).await?;
+    let second_event = wait_for(&mut alice, &mut second, "second encrypted room", |line| {
+        line.is_own
+            && line.event_id.is_some()
+            && line.send_state.is_none()
+            && matches!(&line.content,Content::Message{body,..} if body=="另一房间")
+    })
+    .await?
+    .event_id
+    .context("second event ID")?;
+    let one = fixture.directory.join("one.txt");
+    let all = fixture.directory.join("all.txt");
+    let phrase = "temporary, fixture only";
+    for (room, file) in [(Some(fixture.room.clone()), &one), (None, &all)] {
+        execute(
+            &alice.core,
+            Request::Export {
+                room,
+                file: file.clone(),
+                passphrase: phrase.into(),
+            },
+        )
+        .await?;
+        let encrypted = fs::read_to_string(file)?;
+        ensure!(
+            encrypted.contains("BEGIN MEGOLM SESSION DATA") && !encrypted.contains(&fixture.room)
+        );
+    }
+    timeout(WAIT, async {
+        loop {
+            let Response::Overview(status) = execute(&alice.core, Request::Overview).await? else {
+                unreachable!()
+            };
+            if status
+                .backup
+                .is_ok_and(|b| b.cloud_keys.unwrap_or_default() > 0 && b.backed_up_keys > 0)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("upload keys")??;
+    alice.shutdown().await;
+    let passwords: Value =
+        serde_json::from_slice(&fs::read(fixture.directory.join("passwords.json"))?)?;
+    let mut fresh = Client::open(&fixture.directory.join("new-alice"))?;
+    let session = fresh
+        .login(
+            &format!("http://{}", fixture.host),
+            "alice",
+            passwords["alice"].as_str().unwrap().into(),
+        )
+        .await?;
+    ensure!(first.device_id != session.device_id);
+    timeout(WAIT, fixture.subscribe(&mut fresh)).await??;
+    ensure!(
+        execute(
+            &fresh.core,
+            Request::Recover("invalid recovery phrase".into())
+        )
+        .await
+        .is_err()
+    );
+    execute(&fresh.core, Request::Recover(key))
+        .await
+        .context("recover identity")?;
+    let Response::Download(report) = execute(&fresh.core, Request::Download)
+        .await
+        .context("download old keys")?
+    else {
+        unreachable!()
+    };
+    ensure!(
+        report.failed == 0
+            && report.processed > 0
+            && report.processed == report.total.unwrap_or_default()
+    );
+    let mut focused = fresh
+        .subscribe_at(&fixture.room, Some(event.as_str()))
+        .await?;
+    wait_for(
+        &mut fresh,
+        &mut focused,
+        "read pre-login encrypted history",
+        |line| {
+            line.event_id.as_ref() == Some(&event)
+                && matches!(&line.content,Content::Message{body,..} if body==TEXT)
+        },
+    )
+    .await?;
+    fresh.shutdown().await;
+    let mut offline = Client::open(&fixture.directory.join("file-import"))?;
+    let imported_session = offline
+        .login(
+            &format!("http://{}", fixture.host),
+            "alice",
+            passwords["alice"].as_str().unwrap().into(),
+        )
+        .await?;
+    ensure!(
+        imported_session.device_id != first.device_id
+            && imported_session.device_id != session.device_id
+    );
+    timeout(WAIT, fixture.subscribe(&mut offline)).await??;
+    ensure!(
+        execute(
+            &offline.core,
+            Request::Import {
+                file: one.clone(),
+                passphrase: "incorrect".into()
+            }
+        )
+        .await
+        .is_err()
+    );
+    let Response::Imported { imported, total } = execute(
+        &offline.core,
+        Request::Import {
+            file: one,
+            passphrase: phrase.into(),
+        },
+    )
+    .await?
+    else {
+        unreachable!()
+    };
+    ensure!(imported > 0 && imported == total);
+    let mut first_room = offline
+        .subscribe_at(&fixture.room, Some(event.as_str()))
+        .await?;
+    wait_for(
+        &mut offline,
+        &mut first_room,
+        "read only selected room",
+        |line| {
+            line.event_id.as_ref() == Some(&event)
+                && matches!(&line.content,Content::Message{body,..} if body==TEXT)
+        },
+    )
+    .await?;
+    let mut excluded = offline
+        .subscribe_at(&fixture.safe, Some(second_event.as_str()))
+        .await?;
+    wait_for(
+        &mut offline,
+        &mut excluded,
+        "unselected room still encrypted",
+        |line| {
+            line.event_id.as_ref() == Some(&second_event)
+                && matches!(&line.content, Content::UnableToDecrypt { .. })
+        },
+    )
+    .await?;
+    offline.unsubscribe(excluded.subscription).await?;
+    let Response::Imported {
+        imported: extra,
+        total: combined,
+    } = execute(
+        &offline.core,
+        Request::Import {
+            file: all,
+            passphrase: phrase.into(),
+        },
+    )
+    .await?
+    else {
+        unreachable!()
+    };
+    ensure!(extra > 0 && combined > total);
+    let mut restored_all = offline
+        .subscribe_at(&fixture.safe, Some(second_event.as_str()))
+        .await?;
+    wait_for(
+        &mut offline,
+        &mut restored_all,
+        "second room decrypted after full import",
+        |line| {
+            line.event_id.as_ref() == Some(&second_event)
+                && matches!(&line.content,Content::Message{body,..} if body=="另一房间")
+        },
+    )
+    .await?;
+    offline.shutdown().await;
+    fs::write(fixture.directory.join("restored-history"), b"ok")?;
+    Ok(())
+}

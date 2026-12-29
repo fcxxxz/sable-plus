@@ -3,7 +3,7 @@ use url::Url;
 
 /// Use the same canonical destination for the confirmation and the browser.
 /// Reject ambiguous authority syntax that URL parsers otherwise normalize.
-pub(super) fn destination(raw: &str) -> Option<Url> {
+pub(in crate::ui) fn destination(raw: &str) -> Option<Url> {
     if raw
         .chars()
         .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '\\')
@@ -20,7 +20,7 @@ pub(super) fn destination(raw: &str) -> Option<Url> {
     (url.has_host() && url.username().is_empty() && url.password().is_none()).then_some(url)
 }
 
-pub(super) fn confirm(url: &Url, window: &mut Window, cx: &mut App) {
+pub(in crate::ui) fn confirm(url: &Url, window: &mut Window, cx: &mut App) {
     let origin = url.origin().ascii_serialization();
     let address = url.as_str().to_owned();
     window.open_dialog(cx, move |dialog, _, cx| {

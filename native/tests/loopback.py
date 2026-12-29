@@ -190,6 +190,35 @@ def verify_events(port, room, safe, bridge, password, received):
         raise RuntimeError("Unexpected encrypted image bytes on the server")
 
 
+def test_recovery():
+    with tempfile.TemporaryDirectory(prefix="sable-recovery-") as directory:
+        work = Path(directory)
+        with synapse(work) as port:
+            room, _, _, _ = prepare(work, port)
+            env = dict(os.environ, NO_PROXY=HOST, no_proxy=HOST, SABLE_LOOPBACK_DIR=directory,
+                       SABLE_LOOPBACK_PORT=str(port), SABLE_LOOPBACK_ROOM=room)
+            subprocess.run(["cargo", "test", "--locked", "--no-default-features",
+                            "--test", "loopback", "--", "--ignored", "--exact", "recover_history"],
+                           cwd=NATIVE, env=env, check=True, timeout=300)
+            assert (work / "restored-history").is_file()
+    print("Verified backup recovery, selective and full key-file import on fresh devices.")
+
+
+def test_accounts():
+    with tempfile.TemporaryDirectory(prefix="sable-accounts-") as directory:
+        work = Path(directory)
+        with synapse(work) as port:
+            room, _, _, _ = prepare(work, port)
+            env = dict(os.environ, NO_PROXY=HOST, no_proxy=HOST, SABLE_LOOPBACK_DIR=directory,
+                       SABLE_LOOPBACK_PORT=str(port), SABLE_LOOPBACK_ROOM=room)
+            for phase in ("accounts_start", "accounts_restore"):
+                subprocess.run(["cargo", "test", "--locked", "--no-default-features",
+                                "--test", "loopback", "--", "--ignored", "--exact", phase],
+                               cwd=NATIVE, env=env, check=True, timeout=300)
+            assert (work / "account-verified").is_file()
+    print("Verified multi-account restore, revocation, reauthentication and removal.")
+
+
 def main():
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     with tempfile.TemporaryDirectory(prefix="sable-loopback-") as directory:
@@ -207,6 +236,8 @@ def main():
             verify_events(port, room, safe, bridge, password, received)
     print("Verified encrypted text and PNG, replies, edits, reactions, redaction, "
           "guarded forwarding, cold restore and search.")
+    test_accounts()
+    test_recovery()
 
 
 if __name__ == "__main__":

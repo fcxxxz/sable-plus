@@ -9,5 +9,6 @@ mod messages;
 pub mod preferences;
 pub mod rich;
 pub mod search;
+pub mod security;
 pub mod syntax;
 pub mod view;

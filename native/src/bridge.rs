@@ -32,6 +32,14 @@ pub enum Command {
         user: String,
         password: String,
     },
+    Security {
+        account: String,
+        request: crate::security::Request,
+        reply: crate::security::Reply,
+    },
+    SwitchAccount(String),
+    RemoveAccount(String),
+    Accounts,
     Logout,
     Select(String),
     Members(String),
@@ -106,11 +114,13 @@ pub enum Command {
 
 pub enum Update {
     Preferences(crate::preferences::Preferences),
-    SignedOut,
-    SignedIn {
-        user: String,
-        server: String,
+    Session {
+        current: Option<SessionInfo>,
+        accounts: Vec<SessionInfo>,
+        commands: Sender<Command>,
     },
+    Accounts(Vec<SessionInfo>),
+    BackupProgress(sable_core::protocol::KeyBackupDownloadView),
     Members {
         room: String,
         members: Vec<Member>,
@@ -353,6 +363,8 @@ impl Timeline {
 
 #[derive(Default)]
 struct State {
+    next_commands: Option<Receiver<Command>>,
+    security: tokio::task::JoinSet<()>,
     lookup: crate::members::Lookup,
     search: crate::search::Search,
     coverage: Option<sable_core::protocol::SearchCoverageView>,
@@ -397,17 +409,35 @@ impl State {
         session: Option<SessionInfo>,
         ui: &Sender<Update>,
     ) -> Result<()> {
-        *self = Self::default();
-        let Some(session) = session else {
-            ui.send(Update::SignedOut).await?;
-            return Ok(());
+        // Replace the queue as well as the subscriptions. Even a command for
+        // a room both accounts share must never run under the next identity.
+        let (commands, receiver) = async_channel::bounded(64);
+        *self = Self {
+            account_id: session.as_ref().map(|s| s.account_id.clone()),
+            next_commands: Some(receiver),
+            ..Default::default()
         };
-        self.account_id = Some(session.account_id);
-        ui.send(Update::SignedIn {
-            user: session.user_id.to_string(),
-            server: session.homeserver,
+        let directory = client.accounts().await;
+        let accounts = directory
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|_| session.clone().into_iter().collect());
+        ui.send(Update::Session {
+            current: session,
+            accounts,
+            commands,
         })
         .await?;
+        if let Err(error) = directory {
+            ui.send(Update::Failed {
+                action: "accounts",
+                message: error.to_string(),
+            })
+            .await?;
+        }
+        if self.account_id.is_none() {
+            return Ok(());
+        }
         let status = client
             .core
             .run(SyncStatusParams {})
@@ -415,6 +445,40 @@ impl State {
             .map_err(failure)?;
         ui.send(sync_status(status)).await?;
         self.list(client, ui).await
+    }
+
+    async fn before_transition(&mut self) -> Result<()> {
+        ensure!(!self.forwarding.busy(), "请等待转发完成");
+        // These background tasks hold an Arc<Core> which will point at the
+        // next account after authentication. Drain them *before* switching.
+        tokio::join!(
+            self.security.shutdown(),
+            self.images.shutdown(),
+            self.receipts.shutdown(),
+            self.lookup.stop(),
+        );
+        Ok(())
+    }
+
+    async fn transition(
+        &mut self,
+        client: &Client,
+        result: Result<SessionInfo>,
+        ui: &Sender<Update>,
+    ) -> Result<()> {
+        match result {
+            Ok(session) => self.begin(client, Some(session), ui).await,
+            Err(error) => {
+                // A failed sign-in normally leaves the current device usable.
+                // Only rebuild the UI if the core actually changed sessions.
+                if self.account_id.is_some() && client.core.user_id().is_none() {
+                    self.begin(client, None, ui).await?;
+                } else if let Ok(accounts) = client.accounts().await {
+                    ui.send(Update::Accounts(accounts)).await?;
+                }
+                Err(error)
+            }
+        }
     }
 
     async fn list(&mut self, client: &Client, ui: &Sender<Update>) -> Result<()> {
@@ -535,11 +599,47 @@ impl State {
                 user,
                 password,
             } => {
-                ensure!(self.rooms.is_none(), "已有登录会话");
-                let session = client.login(&server, &user, password).await?;
-                self.begin(client, Some(session), ui).await?;
+                self.before_transition().await?;
+                self.transition(client, client.login(&server, &user, password).await, ui)
+                    .await?;
+            }
+            Command::Security {
+                account,
+                request,
+                reply,
+            } => {
+                if self.account_id.as_ref() != Some(&account) {
+                    let _ = reply.send(Err("账号已切换，请重试".into()));
+                    return Ok(());
+                }
+                while self.security.try_join_next().is_some() {}
+                let core = client.core.clone();
+                self.security.spawn(async move {
+                    let result = Box::pin(crate::security::execute(&core, request))
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = reply.send(result);
+                });
+            }
+            Command::SwitchAccount(id) => {
+                self.before_transition().await?;
+                self.transition(client, client.switch_account(&id).await, ui)
+                    .await?;
+            }
+            Command::RemoveAccount(id) => {
+                ensure!(
+                    self.account_id.as_ref() != Some(&id),
+                    "请通过退出登录移除当前账号"
+                );
+                client.remove_account(&id).await?;
+                ui.send(Update::Accounts(client.accounts().await?)).await?;
+            }
+            Command::Accounts => {
+                ui.send(Update::Accounts(client.accounts().await?)).await?;
             }
             Command::Logout => {
+                ensure!(self.account_id.is_some(), "当前无法退出账号");
+                self.before_transition().await?;
                 if let Err(error) = client.logout().await {
                     if client.core.user_id().is_none() {
                         self.begin(client, None, ui).await?;
@@ -549,6 +649,7 @@ impl State {
                 self.begin(client, None, ui).await?;
             }
             Command::Retry if self.rooms.is_none() => {
+                self.before_transition().await?;
                 self.begin(client, client.restore().await?, ui).await?
             }
             Command::Retry => client.retry().await?,
@@ -779,6 +880,11 @@ impl State {
                     })
                     .await?;
                 }
+                CoreEvent::KeyBackupDownload { download }
+                    if self.account_id.as_ref() == Some(&download.account_id) =>
+                {
+                    ui.send(Update::BackupProgress(download)).await?;
+                }
                 CoreEvent::SearchCoverage { coverage } if self.account_id.is_some() => {
                     if self.coverage.replace(coverage) != Some(coverage) {
                         ui.send(Update::SearchCoverageChanged).await?;
@@ -805,7 +911,9 @@ impl State {
                     }
                 }
                 CoreEvent::NicknamesChanged { .. } => members_changed = true,
-                CoreEvent::SessionEnded { .. } => {
+                CoreEvent::SessionEnded { .. }
+                    if client.core.user_id().is_none() && self.account_id.is_some() =>
+                {
                     self.begin(client, None, ui).await?;
                     return Ok(());
                 }
@@ -894,7 +1002,7 @@ fn sync_status(status: SyncStatus) -> Update {
     )
 }
 
-async fn drive(client: &mut Client, commands: Receiver<Command>, ui: Sender<Update>) {
+async fn drive(client: &mut Client, mut commands: Receiver<Command>, ui: Sender<Update>) {
     let mut state = State::default();
     if let Err(error) = state.command(client, Command::Retry, &ui).await {
         let _ = ui
@@ -905,11 +1013,17 @@ async fn drive(client: &mut Client, commands: Receiver<Command>, ui: Sender<Upda
             .await;
     }
     loop {
+        if let Some(next) = state.next_commands.take() {
+            commands = next;
+        }
         let (action, result) = tokio::select! {
             Ok(command) = commands.recv() => {
                 let action = match command {
                     Command::Login { .. } => "login",
                     Command::Logout => "logout",
+                    Command::SwitchAccount(_) => "switch",
+                    Command::Security{..} => "security",
+                    Command::Accounts | Command::RemoveAccount(_) => "accounts",
                     Command::Select(_) | Command::Focus { .. } => "select",
                     Command::Search(_) => "search",
                     Command::Read {..} => "read",
@@ -986,6 +1100,21 @@ mod tests {
         assert!(send.send(()).is_err());
         assert!(matches!(state.background().await, Ok(Update::Status(s)) if s == "latest"));
         assert!(!state.searching.busy());
+    }
+
+    #[tokio::test]
+    async fn background_tasks_cannot_resume_on_a_different_account() {
+        let mut state = State::default();
+        let (send, recv) = oneshot::channel::<()>();
+        state.security.spawn(async move {
+            let _ = recv.await;
+        });
+        let (read, wait) = oneshot::channel::<()>();
+        state.receipts.spawn(async move {
+            let _ = wait.await;
+        });
+        state.before_transition().await.unwrap();
+        assert!(send.send(()).is_err() && read.send(()).is_err());
     }
 
     #[tokio::test]

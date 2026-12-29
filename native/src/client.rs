@@ -7,7 +7,10 @@ use sable_core::{
     api::{
         auth::{LoginIdentifier, LoginParams},
         messages::SendParams,
-        session::{ListAccountsParams, LogoutParams, RestoreParams, RetrySyncParams},
+        session::{
+            ListAccountsParams, LogoutParams, RemoveAccountParams, RestoreParams, RetrySyncParams,
+            SwitchAccountParams,
+        },
         timeline::{
             PaginateParams, SubscribeOk, SubscribeParams, SubscribeRoomListOk,
             SubscribeRoomListParams, UnsubscribeParams,
@@ -79,14 +82,53 @@ impl Client {
     }
 
     pub async fn accounts(&self) -> Result<Vec<SessionInfo>> {
-        self.core.run(ListAccountsParams {}).await.map_err(failure)
+        let mut accounts = self
+            .core
+            .run(ListAccountsParams {})
+            .await
+            .map_err(failure)?;
+        // After device revocation the core creates a new device and retires
+        // the old store asynchronously. Never offer that stale row for login.
+        let active: std::collections::HashSet<_> = accounts
+            .iter()
+            .filter(|a| !a.needs_reauth)
+            .map(|a| a.user_id.clone())
+            .collect();
+        accounts.retain(|a| !a.needs_reauth || !active.contains(&a.user_id));
+        Ok(accounts)
+    }
+
+    pub async fn switch_account(&self, id: &str) -> Result<SessionInfo> {
+        self.core
+            .run(SwitchAccountParams {
+                account_id: id.into(),
+            })
+            .await
+            .map_err(failure)
+    }
+
+    pub async fn remove_account(&self, id: &str) -> Result<()> {
+        self.core
+            .run(RemoveAccountParams {
+                account_id: id.into(),
+            })
+            .await
+            .map_err(failure)
     }
 
     pub async fn login(&self, server: &str, user: &str, password: String) -> Result<SessionInfo> {
         let (homeserver, identifier) = login_address(server, user)?;
         ensure!(!password.is_empty(), "请输入密码");
-        let reauth_account_id =
-            reauthentication(&self.accounts().await?, &homeserver, &identifier)?;
+        let accounts = self.accounts().await?;
+        let reauth_account_id = reauthentication(&accounts, &homeserver, &identifier)?;
+        if let LoginIdentifier::User { user } = &identifier {
+            ensure!(
+                !accounts.iter().any(|a| !a.needs_reauth
+                    && a.homeserver.trim_end_matches('/') == homeserver
+                    && (a.user_id.as_str() == user || a.user_id.localpart() == user)),
+                "此账号已登录，请从账号列表切换"
+            );
+        }
         let signed_in = self
             .core
             .run(LoginParams {

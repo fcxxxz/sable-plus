@@ -23,11 +23,12 @@ pub(super) struct Workspace {
     scroll: UniformListScrollHandle,
     pub show_list: bool,
     pub selected: Option<Conversation>,
-    drafts: HashMap<String, Draft>,
+    pub(super) drafts: HashMap<String, Draft>,
     pub sending: Option<String>,
     pub uploading: Option<String>,
     pub forwarding: Option<EntityId>,
     pub signing_out: bool,
+    pub checking_logout: bool,
     pub stopped: bool,
     pub locked: bool,
 }
@@ -85,6 +86,7 @@ impl Workspace {
             uploading: None,
             forwarding: None,
             signing_out: false,
+            checking_logout: false,
             stopped: false,
             locked: false,
         }
@@ -110,7 +112,11 @@ impl Workspace {
     }
 
     pub fn busy(&self) -> bool {
-        self.stopped || self.signing_out || self.sending.is_some() || self.uploading.is_some()
+        self.stopped
+            || self.signing_out
+            || self.checking_logout
+            || self.sending.is_some()
+            || self.uploading.is_some()
     }
 
     pub fn recipient(&self, editor: EntityId) -> Option<&Room> {
@@ -128,7 +134,7 @@ impl Workspace {
         self.rooms.iter().find(|r| r.id == selected.id)
     }
 
-    fn save_draft(&mut self, cx: &App) {
+    pub(super) fn save_draft(&mut self, cx: &App) {
         if let Some(chat) = self.selected.take() {
             let draft = Draft {
                 text: chat.compose.read(cx).value().to_string(),
@@ -428,28 +434,44 @@ impl Workspace {
             .border_color(t.border)
             .px_4()
             .py_3()
-            .child(avatar(&self.user, &self.user, 34., cx))
             .child(
-                col()
-                    .id("account-info")
+                row()
+                    .id("accounts")
+                    .debug_selector(|| "accounts".into())
+                    .tab_index(0)
+                    .cursor_pointer()
                     .min_w_0()
                     .flex_1()
-                    .gap_0p5()
-                    .child(title(self.user.clone(), 13., cx).truncate())
+                    .gap_2()
+                    .rounded_md()
+                    .hover(move |s| s.bg(t.list_hover))
+                    .focus(move |s| s.bg(t.accent))
+                    .on_click(cx.listener(|this, _, w, cx| this.account_picker(w, cx)))
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(format!("管理账号\n{identity}")).build(w, cx)
+                    })
+                    .child(avatar(&self.user, &self.user, 34., cx))
                     .child(
-                        label(
-                            if self.signing_out {
-                                "正在退出…"
-                            } else {
-                                &self.status
-                            }
-                            .to_owned(),
-                            12.,
-                            t.muted_foreground,
-                        )
-                        .truncate(),
+                        col()
+                            .min_w_0()
+                            .flex_1()
+                            .gap_0p5()
+                            .child(title(self.user.clone(), 13., cx).truncate())
+                            .child(
+                                label(
+                                    if self.signing_out {
+                                        "正在退出…"
+                                    } else {
+                                        &self.status
+                                    }
+                                    .to_owned(),
+                                    12.,
+                                    t.muted_foreground,
+                                )
+                                .truncate(),
+                            ),
                     )
-                    .tooltip(move |w, cx| Tooltip::new(identity.clone()).build(w, cx)),
+                    .child(icon("down", 13., t.muted_foreground)),
             )
             .child(
                 tool("desktop-settings", "settings", "桌面设置")
@@ -459,6 +481,8 @@ impl Workspace {
             )
             .child(
                 tool("logout", "logout", "退出登录")
+                    .debug_selector(|| "logout".into())
+                    .loading(self.checking_logout)
                     .disabled(self.busy() || self.forwarding.is_some())
                     .on_click(cx.listener(|this, _, w, cx| this.confirm_logout(w, cx))),
             );
@@ -661,38 +685,5 @@ impl Desktop {
         };
         chat.selected = Some(next);
         self.command(command, window, cx);
-    }
-
-    fn confirm_logout(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Screen::Chat(chat) = &self.screen else {
-            return;
-        };
-        let user = chat.user.clone();
-        let view = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let view = view.clone();
-            dialog
-                .confirm()
-                .title("退出登录？")
-                .child(format!(
-                    "将退出 {} 在本机的登录。未发送的草稿也会被清除。",
-                    user
-                ))
-                .button_props(
-                    DialogButtonProps::default()
-                        .cancel_text("取消")
-                        .ok_text("退出登录")
-                        .ok_variant(ButtonVariant::Danger),
-                )
-                .on_ok(move |_, w, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        if let Screen::Chat(chat) = &mut this.screen {
-                            chat.signing_out = true;
-                            this.command(Command::Logout, w, cx);
-                        }
-                    });
-                    true
-                })
-        });
     }
 }

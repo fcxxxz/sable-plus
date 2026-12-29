@@ -30,7 +30,7 @@
 - [ ] **A04** 测试开放注册、浏览器注册及忘记密码 → 按服务器能力进入对应流程，验证后可登录，关闭注册时有明确反馈。 `src/lib/features/auth/registration/RegistrationCard.svelte`、`src/lib/features/auth/reset-password/ResetPasswordPage.svelte`
 - [ ] **A05** 首次登录设置资料、设备验证或恢复、外观、聊天布局、同步和通知，中途重启 → 按账号和设备继续待办步骤，完成后回到目标页面。 `src/lib/features/auth/setup/SetupFlow.svelte`
 - [ ] **A06** 添加第二账号、切换、重启、让其中一个会话失效并重新认证 → 房间、草稿、通知和密钥不串号，另一账号仍可用。 `src/lib/features/sidebar/AccountManager.svelte`
-- [ ] **A07** 未验证或未备份时请求退出，取消后再确认 → 提示恢复风险并可进入安全设置，取消保留会话，确认只退出所选账号。 `src/lib/features/sidebar/SignOutWarningDialog.svelte`
+- [x] **A07** 未验证或未备份时请求退出，取消后再确认 → 提示恢复风险并可进入安全设置，取消保留会话，确认只退出所选账号。 `src/lib/features/sidebar/SignOutWarningDialog.svelte`
 - [ ] **A08** 修改头像、昵称、简介、联系方式与屏蔽列表，尝试改密或注销 → 保存后重新加载一致，敏感操作按服务端要求验证，取消不改变账号。 `src/lib/features/settings/AccountSettings.svelte`
 - [ ] **A09** 模拟启动失败、会话恢复失败和运行时断线，再恢复服务 → 能区分错误、重试并继续同步，已有会话不被静默清空。 `src/lib/ui/SessionRestoreError.svelte`、`src/lib/ui/CoreHealthBanner.svelte`
 
@@ -38,7 +38,7 @@
 
 - [ ] **K01** 查看已登录设备，重命名、单选及批量撤销其他会话 → 当前设备可辨认，取消不撤销，确认并完成认证后列表与另一端一致。 `src/lib/features/settings/DevicesSettings.svelte`
 - [ ] **K02** 两端发起和接受验证，分别比较表情、扫码，测试不匹配及超时 → 仅双方完成确认后标记可信，取消能重试。 `src/lib/features/settings/DeviceVerificationDialog.svelte`
-- [ ] **K03** 设置恢复密钥，在新设备先输错再解锁并下载备份 → 错误明确，显示进度和失败数，已备份历史恢复可读，无密钥消息给出无法解密提示。 `src/lib/features/settings/KeyBackupSettings.svelte`、`src/lib/features/room/timeline/UndecryptableNotice.svelte`
+- [x] **K03** 设置恢复密钥，在新设备先输错再解锁并下载备份 → 错误明确，显示进度和失败数，已备份历史恢复可读，无密钥消息给出无法解密提示。 `src/lib/features/settings/KeyBackupSettings.svelte`、`src/lib/features/room/timeline/UndecryptableNotice.svelte`
 - [ ] **K04** 用口令导出单房间和全部密钥，换设备用错误及正确口令导入 → 拒绝错误口令，导入结果与解密范围匹配。 `src/lib/features/settings/RoomKeyFile.svelte`、`src/lib/features/room/settings/RoomKeyExportDialog.svelte`
 - [ ] **K05** 在支持的服务器开关「离线时接收密钥」，再取消和确认身份重置 → 缺恢复密钥时有提示，重置有风险说明，确认后信任状态更新。 `src/lib/features/settings/DehydratedDeviceSettings.svelte`、`src/lib/features/settings/ResetIdentityDialog.svelte`
 - [ ] **K06** 从成员卡查看并屏蔽或解除屏蔽设备，让已验证联系人变更身份后再发消息 → 显示身份变化、受影响成员和发送阻断原因，未经选择不绕过验证。 `src/lib/features/room/members/UserSecurityDialog.svelte`、`src/lib/features/room/timeline/TimelineSendFailure.svelte`

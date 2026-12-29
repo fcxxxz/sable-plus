@@ -1,7 +1,7 @@
 //! Render the core's safe block model using GPUI text runs. No HTML or media
 //! source is handed to a browser or an automatic image loader.
 mod code;
-mod links;
+pub(super) mod links;
 mod text;
 
 use super::timeline::Conversation;

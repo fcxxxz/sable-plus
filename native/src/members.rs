@@ -164,6 +164,10 @@ pub(crate) struct Lookup {
 }
 
 impl Lookup {
+    pub async fn stop(&mut self) {
+        self.tasks.shutdown().await;
+    }
+
     pub fn set(&mut self, room: &str, members: &[Member]) {
         if self.room != room {
             self.tasks.abort_all();

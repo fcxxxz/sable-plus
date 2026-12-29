@@ -2,7 +2,9 @@ use super::*;
 
 pub(super) struct Login {
     pub server: Entity<InputState>,
-    user: Entity<InputState>,
+    pub(super) user: Entity<InputState>,
+    pub(super) adding: bool,
+    pub(super) has_accounts: bool,
     pub password: Entity<InputState>,
     pub busy: bool,
     visible: bool,
@@ -36,7 +38,7 @@ impl Login {
             &input,
             window,
             move |this, _, event: &InputEvent, window, cx| {
-                let Screen::Login(form) = &this.screen else {
+                let Some(form) = this.login_form() else {
                     return;
                 };
                 if form.busy {
@@ -65,6 +67,8 @@ impl Login {
     pub fn new(server: String, window: &mut Window, cx: &mut Context<Desktop>) -> Self {
         let focus_account = !server.is_empty();
         let form = Self {
+            adding: false,
+            has_accounts: false,
             server: Self::input(Field::Server, server, window, cx),
             user: Self::input(Field::Account, String::new(), window, cx),
             password: Self::input(Field::Password, String::new(), window, cx),
@@ -122,7 +126,7 @@ impl Login {
         .tab_index(4)
         .disabled(self.busy)
         .on_click(cx.listener(|this, _, w, cx| {
-            let Screen::Login(form) = &mut this.screen else {
+            let Some(form) = this.login_form_mut() else {
                 return;
             };
             form.visible = !form.visible;
@@ -155,7 +159,43 @@ impl Login {
                     .when(compact, |s| {
                         s.child(brand(19., cx.theme().foreground).mb_2())
                     })
-                    .child(title("登录", 26., cx))
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(title(
+                                if self.adding {
+                                    "添加账号"
+                                } else {
+                                    "登录"
+                                },
+                                26.,
+                                cx,
+                            ))
+                            .when(self.adding, |s| {
+                                s.child(
+                                    tool("cancel-add", "back", "返回当前账号")
+                                        .debug_selector(|| "cancel-add".into())
+                                        .disabled(self.busy)
+                                        .on_click(
+                                            cx.listener(|this, _, w, cx| this.cancel_add(w, cx)),
+                                        ),
+                                )
+                            })
+                            .when(self.has_accounts && !self.adding, |s| {
+                                s.child(
+                                    Button::new("saved-accounts")
+                                        .ghost()
+                                        .small()
+                                        .label("切换账号")
+                                        .disabled(self.busy)
+                                        .on_click(
+                                            cx.listener(|this, _, w, cx| {
+                                                this.account_picker(w, cx)
+                                            }),
+                                        ),
+                                )
+                            }),
+                    )
                     .child(label(
                         "使用已有的 Matrix 账号登录 Sable Plus",
                         14.,
@@ -267,8 +307,24 @@ fn illustration() -> Div {
 }
 
 impl Desktop {
+    fn login_form(&self) -> Option<&Login> {
+        if let Screen::Login(form) = &self.screen {
+            Some(form)
+        } else {
+            self.directory.adding.as_ref()
+        }
+    }
+
+    fn login_form_mut(&mut self) -> Option<&mut Login> {
+        if let Screen::Login(form) = &mut self.screen {
+            Some(form)
+        } else {
+            self.directory.adding.as_mut()
+        }
+    }
+
     fn login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Screen::Login(form) = &mut self.screen else {
+        let Some(form) = self.login_form_mut() else {
             return;
         };
         if form.busy {
@@ -286,8 +342,8 @@ impl Desktop {
             None
         };
         if let Some((input, reason)) = issue {
-            self.issue = Some(("login", reason.into()));
             input.update(cx, |s, cx| s.focus(window, cx));
+            self.issue = Some(("login", reason.into()));
             cx.notify();
             return;
         }

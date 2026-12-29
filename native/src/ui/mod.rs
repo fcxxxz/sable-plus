@@ -1,3 +1,4 @@
+mod accounts;
 mod actions;
 mod draft;
 mod drawer;
@@ -13,6 +14,7 @@ mod members;
 mod menu;
 mod reactions;
 mod rich;
+mod security;
 mod settings;
 mod style;
 mod timeline;
@@ -49,6 +51,8 @@ enum Screen {
 }
 
 pub struct Desktop {
+    directory: accounts::Directory,
+    security_panel: Option<WeakEntity<security::Panel>>,
     prefs: sable_plus_native::preferences::Preferences,
     #[cfg(test)]
     test_profile: tempfile::TempDir,
@@ -103,6 +107,8 @@ impl Desktop {
         hotkey::Shortcut::listen(window, cx);
         Self {
             prefs: Default::default(),
+            directory: Default::default(),
+            security_panel: None,
             #[cfg(test)]
             test_profile: tempfile::tempdir().unwrap(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -142,6 +148,9 @@ impl Desktop {
                         }
                         Command::Login { .. } => "login",
                         Command::Logout => "logout",
+                        Command::SwitchAccount(_) => "switch",
+                        Command::Security { .. } => "security",
+                        Command::RemoveAccount(_) | Command::Accounts => "accounts",
                         Command::Select(_) | Command::Focus { .. } => "select",
                         Command::Members(_) => "members",
                         Command::Presence { .. } => "presence",
@@ -180,24 +189,24 @@ impl Desktop {
     fn receive(&mut self, event: Update, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Update::Preferences(prefs) => self.restore_preferences(prefs),
-            Update::SignedOut => {
-                if window.has_active_dialog(cx) {
-                    window.close_all_dialogs(cx);
-                }
-                let server = match &self.screen {
-                    Screen::Chat(chat) => chat.server.clone(),
-                    Screen::Login(form) => form.server.read(cx).value().to_string(),
-                    Screen::Restoring | Screen::Fatal(_) => String::new(),
-                };
-                self.issue = None;
-                self.screen = Screen::Login(Login::new(server, window, cx));
+            Update::Session {
+                current,
+                accounts,
+                commands,
+            } => {
+                self.tx = commands;
+                self.change_session(current, accounts, window, cx);
             }
-            Update::SignedIn { user, server } => {
-                self.issue = None;
-                let mut chat = Workspace::new(user, server, window, cx);
-                chat.drawer.share = self.prefs.panel_share;
-                chat.members.show_mxid = self.prefs.show_mxid;
-                self.screen = Screen::Chat(Box::new(chat));
+            Update::Accounts(accounts) => {
+                if let Screen::Login(form) = &mut self.screen {
+                    form.has_accounts = !accounts.is_empty();
+                }
+                self.directory.set_accounts(accounts);
+            }
+            Update::BackupProgress(progress) => {
+                if let Some(panel) = &self.security_panel {
+                    let _ = panel.update(cx, |panel, cx| panel.progress(progress, cx));
+                }
             }
             Update::Failed {
                 action: "startup" | "worker",
@@ -236,6 +245,15 @@ impl Desktop {
                 action: "presence", ..
             } => return,
             Update::Failed { action, message } => {
+                if matches!(action, "switch" | "accounts" | "worker") {
+                    self.directory.switching = false;
+                }
+                if action == "login"
+                    && let Some(form) = self.directory.adding.as_mut()
+                {
+                    form.busy = false;
+                    form.password.update(cx, |s, cx| s.focus(window, cx));
+                }
                 match &mut self.screen {
                     Screen::Fatal(_) => return,
                     Screen::Restoring => {
@@ -271,7 +289,9 @@ impl Desktop {
             return None;
         };
         let width = window.viewport_size().width;
-        if !window.is_window_active()
+        if self.directory.adding.is_some()
+            || self.directory.switching
+            || !window.is_window_active()
             || chat.locked
             || chat.signing_out
             || chat.stopped
@@ -372,6 +392,12 @@ impl Render for Desktop {
         let alert = self.alert(cx);
         let width = window.viewport_size().width;
         let page = match &self.screen {
+            _ if self.directory.switching => col()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(Spinner::new())
+                .child(label("正在切换账号…", 14., cx.theme().muted_foreground)),
             Screen::Restoring => col()
                 .size_full()
                 .gap_4()
@@ -407,7 +433,13 @@ impl Render for Desktop {
                         ),
                 ),
             Screen::Login(form) => form.render(alert, width, cx),
-            Screen::Chat(chat) => chat.render(alert, window, cx),
+            Screen::Chat(chat) => {
+                if let Some(form) = &self.directory.adding {
+                    form.render(alert, width, cx)
+                } else {
+                    chat.render(alert, window, cx)
+                }
+            }
         };
         div()
             .size_full()

@@ -130,12 +130,24 @@ impl Render for SettingsPanel {
         let this = view.read(cx);
         let ids = desktop.clone();
         let reset = desktop.clone();
+        let security = desktop.clone();
         let prefs = this.prefs;
         let t = cx.theme().colors;
         let content = col().debug_selector(|| "desktop-panel".into()).gap_4();
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let content = content.child(this.shortcut_row(cx, desktop.clone()));
         content
+            .child(
+                Button::new("security")
+                    .debug_selector(|| "security".into())
+                    .w_full()
+                    .icon(Icon::default().path("lock"))
+                    .label("设备与加密恢复")
+                    .on_click(move |_, w, cx| {
+                        w.close_dialog(cx);
+                        let _ = security.update(cx, |this, cx| this.security(w, cx));
+                    }),
+            )
             .child(
                 row()
                     .debug_selector(|| "mxid-setting".into())
